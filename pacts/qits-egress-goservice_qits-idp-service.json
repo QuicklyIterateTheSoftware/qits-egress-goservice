@@ -1,0 +1,151 @@
+{
+  "consumer": {
+    "name": "qits-egress-goservice"
+  },
+  "interactions": [
+    {
+      "comments": {
+        "references": {
+          "qits-call": {
+            "app": "qits-idp-service",
+            "operationId": "issueToken"
+          },
+          "qits-trigger": {
+            "app": "qits-egress-goservice",
+            "call": "the proxy listener (8081): a platform route",
+            "kind": "call"
+          }
+        }
+      },
+      "description": "the proxy listener (8081): a platform route: issueToken (exchange commissioned token)",
+      "pending": false,
+      "providerStates": [
+        {
+          "name": "a token-exchange actor exchanging a commissioned token",
+          "params": {
+            "authorization": "Basic ZGV2LXFpdHMtZWdyZXNzOmRldi1xaXRzLWVncmVzcy1zZWNyZXQ=",
+            "callerClientId": "dev-qits-egress",
+            "subjectToken": "qits_tok_0000000000000000000000000000000000000000001"
+          }
+        }
+      ],
+      "request": {
+        "body": {
+          "content": "grant_type=urn:ietf:params:oauth:grant-type:token-exchange&subject_token=qits_tok_0000000000000000000000000000000000000000001&subject_token_type=urn:ietf:params:oauth:token-type:access_token",
+          "contentType": "application/x-www-form-urlencoded",
+          "encoded": false
+        },
+        "headers": {
+          "Content-Type": [
+            "application/x-www-form-urlencoded"
+          ]
+        },
+        "method": "POST",
+        "path": "/idp/token"
+      },
+      "response": {
+        "body": {
+          "content": {
+            "access_token": "opaque",
+            "expires_in": 300
+          },
+          "contentType": "application/json",
+          "encoded": false
+        },
+        "headers": {
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "matchingRules": {
+          "body": {
+            "$.access_token": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$.expires_in": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "number"
+                }
+              ]
+            }
+          },
+          "header": {
+            "Content-Type": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "application/json.*"
+                }
+              ]
+            }
+          }
+        },
+        "status": 200
+      },
+      "transport": "http",
+      "type": "Synchronous/HTTP"
+    },
+    {
+      "comments": {
+        "references": {
+          "qits-call": {
+            "app": "qits-idp-service",
+            "operationId": "issueToken"
+          },
+          "qits-trigger": {
+            "app": "qits-egress-goservice",
+            "call": "the proxy listener (8081): a platform route",
+            "kind": "call"
+          }
+        }
+      },
+      "description": "the proxy listener (8081): a platform route: issueToken (refused non-actor)",
+      "pending": false,
+      "providerStates": [
+        {
+          "name": "a client that is no token-exchange actor",
+          "params": {
+            "authorization": "Basic dGVzdC1icm9hZDp0ZXN0LWJyb2FkLXNlY3JldA==",
+            "callerClientId": "test-broad",
+            "subjectToken": "0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001"
+          }
+        }
+      ],
+      "request": {
+        "body": {
+          "content": "grant_type=urn:ietf:params:oauth:grant-type:token-exchange&subject_token=0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001&subject_token_type=urn:ietf:params:oauth:token-type:access_token",
+          "contentType": "application/x-www-form-urlencoded",
+          "encoded": false
+        },
+        "headers": {
+          "Content-Type": [
+            "application/x-www-form-urlencoded"
+          ]
+        },
+        "method": "POST",
+        "path": "/idp/token"
+      },
+      "response": {
+        "status": 400
+      },
+      "transport": "http",
+      "type": "Synchronous/HTTP"
+    }
+  ],
+  "metadata": {
+    "pactSpecification": {
+      "version": "4.0"
+    }
+  },
+  "provider": {
+    "name": "qits-idp-service"
+  }
+}

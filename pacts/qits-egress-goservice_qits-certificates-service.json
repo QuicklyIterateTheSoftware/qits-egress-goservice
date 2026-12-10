@@ -1,0 +1,235 @@
+{
+  "consumer": {
+    "name": "qits-egress-goservice"
+  },
+  "interactions": [
+    {
+      "comments": {
+        "references": {
+          "qits-call": {
+            "app": "qits-certificates-service",
+            "operationId": "getAnchors"
+          },
+          "qits-trigger": {
+            "app": "qits-egress-goservice",
+            "event": "GrantTableAdopted",
+            "kind": "event"
+          }
+        }
+      },
+      "description": "GrantTableAdopted: getAnchors",
+      "pending": false,
+      "providerStates": [
+        {
+          "name": "one ACTIVE anchor",
+          "params": {
+            "activeAnchorId": "00000000-0000-4000-8000-000000000001"
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "path": "/certificates/api/anchors"
+      },
+      "response": {
+        "body": {
+          "content": {
+            "anchors": [
+              {
+                "sha256": "ac7b69470e98c537b085a2dca9952627618e3a82fa782cbef5b5662d75e1324d",
+                "subject": "CN=qits platform CA dev 2026-11, O=qits"
+              }
+            ],
+            "version": "31a1c4eb354d476295a941e578b9accf60b61c5d1c4d73325cbf70f40b7513d4"
+          },
+          "contentType": "application/json",
+          "encoded": false
+        },
+        "headers": {
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "matchingRules": {
+          "body": {
+            "$.anchors": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type",
+                  "max": 1,
+                  "min": 1
+                }
+              ]
+            },
+            "$.anchors[*].sha256": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$.anchors[*].subject": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$.version": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            }
+          },
+          "header": {
+            "Content-Type": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "application/json.*"
+                }
+              ]
+            }
+          }
+        },
+        "status": 200
+      },
+      "transport": "http",
+      "type": "Synchronous/HTTP"
+    },
+    {
+      "comments": {
+        "references": {
+          "qits-call": {
+            "app": "qits-certificates-service",
+            "operationId": "issueLeaf"
+          },
+          "qits-trigger": {
+            "app": "qits-egress-goservice",
+            "event": "GrantTableAdopted",
+            "kind": "event"
+          }
+        }
+      },
+      "description": "GrantTableAdopted: issueLeaf",
+      "pending": false,
+      "providerStates": [
+        {
+          "name": "leaf issued",
+          "params": {
+            "activeAnchorId": "00000000-0000-4000-8000-000000000001"
+          }
+        }
+      ],
+      "request": {
+        "body": {
+          "content": {
+            "csr": "-----BEGIN CERTIFICATE REQUEST-----\nMIIBFjCBvAIBADAcMRowGAYDVQQDDBFpZ25vcmVkIGJ5IHRoZSBDQTBZMBMGByqG\nSM49AgEGCCqGSM49AwEHA0IABLC3UU1slpd0ZdoRxiIUKlyVIf5MjydBKkWD163w\nj7LqjBZ6vbGakDIXgzY6CA5muraldyFCHEgeyo/jdVAgkeCgPjA8BgkqhkiG9w0B\nCQ4xLzAtMCsGA1UdEQQkMCKCD2FwaS5leGFtcGxlLm9yZ4IPd3d3LmV4YW1wbGUu\nb3JnMAoGCCqGSM49BAMCA0kAMEYCIQCdLS+Yw1X5Ls1yvtxQgYVZT+Lh30JaQdu5\n8nzuE2yHHwIhAOniWC+t15/NB1Yv64detyoG8H0YT9/uAMns8jhOakkm\n-----END CERTIFICATE REQUEST-----\n"
+          },
+          "contentType": "application/json",
+          "encoded": false
+        },
+        "headers": {
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "method": "POST",
+        "path": "/certificates/api/leaves"
+      },
+      "response": {
+        "body": {
+          "content": {
+            "anchorId": "00000000-0000-4000-8000-000000000001",
+            "certificate": "-----BEGIN CERTIFICATE-----\nMIICEjCCAZmgAwIBAgIRAJUR1DMML9kG4QdSr5kZ1F4wCgYIKoZIzj0EAwMwNjEN\nMAsGA1UECgwEcWl0czElMCMGA1UEAwwccWl0cyBwbGF0Zm9ybSBDQSBkZXYgMjAy\nNi0xMTAeFw0yNjExMjUxMTU1MDBaFw0yNjEyMDIxMjAwMDBaMBoxGDAWBgNVBAMM\nD2FwaS5leGFtcGxlLm9yZzBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABLC3UU1s\nlpd0ZdoRxiIUKlyVIf5MjydBKkWD163wj7LqjBZ6vbGakDIXgzY6CA5muraldyFC\nHEgeyo/jdVAgkeCjgaMwgaAwDAYDVR0TAQH/BAIwADAOBgNVHQ8BAf8EBAMCB4Aw\nEwYDVR0lBAwwCgYIKwYBBQUHAwEwKwYDVR0RBCQwIoIPYXBpLmV4YW1wbGUub3Jn\ngg93d3cuZXhhbXBsZS5vcmcwHwYDVR0jBBgwFoAU2pczjuSz/33msKC5DdHyXQHY\n9/swHQYDVR0OBBYEFJoD+wGxQMwXn/efpbcUQIcdbzGdMAoGCCqGSM49BAMDA2cA\nMGQCMCg1enO8wkFReuLioibTsOURLdXz8qsmc9+deR3DvDbGDj+7RGzE/axb8ZXk\n+yVeMAIwDDoeqY9n81nvJmHCMBiR7MmRJUM1IPuh8DJ4hx+vq5/5SYfqBUYsb5fF\ntjAjGp/2\n-----END CERTIFICATE-----\n",
+            "chain": "-----BEGIN CERTIFICATE-----\nMIICEjCCAZmgAwIBAgIRAJUR1DMML9kG4QdSr5kZ1F4wCgYIKoZIzj0EAwMwNjEN\nMAsGA1UECgwEcWl0czElMCMGA1UEAwwccWl0cyBwbGF0Zm9ybSBDQSBkZXYgMjAy\nNi0xMTAeFw0yNjExMjUxMTU1MDBaFw0yNjEyMDIxMjAwMDBaMBoxGDAWBgNVBAMM\nD2FwaS5leGFtcGxlLm9yZzBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABLC3UU1s\nlpd0ZdoRxiIUKlyVIf5MjydBKkWD163wj7LqjBZ6vbGakDIXgzY6CA5muraldyFC\nHEgeyo/jdVAgkeCjgaMwgaAwDAYDVR0TAQH/BAIwADAOBgNVHQ8BAf8EBAMCB4Aw\nEwYDVR0lBAwwCgYIKwYBBQUHAwEwKwYDVR0RBCQwIoIPYXBpLmV4YW1wbGUub3Jn\ngg93d3cuZXhhbXBsZS5vcmcwHwYDVR0jBBgwFoAU2pczjuSz/33msKC5DdHyXQHY\n9/swHQYDVR0OBBYEFJoD+wGxQMwXn/efpbcUQIcdbzGdMAoGCCqGSM49BAMDA2cA\nMGQCMCg1enO8wkFReuLioibTsOURLdXz8qsmc9+deR3DvDbGDj+7RGzE/axb8ZXk\n+yVeMAIwDDoeqY9n81nvJmHCMBiR7MmRJUM1IPuh8DJ4hx+vq5/5SYfqBUYsb5fF\ntjAjGp/2\n-----END CERTIFICATE-----\n-----BEGIN CERTIFICATE-----\nMIIB7TCCAXOgAwIBAgIRALdnheTvA9LfSqgDwD1AU/YwCgYIKoZIzj0EAwMwNjEN\nMAsGA1UECgwEcWl0czElMCMGA1UEAwwccWl0cyBwbGF0Zm9ybSBDQSBkZXYgMjAy\nNi0xMTAeFw0yNjEwMzEyMzU1MDBaFw0zMTExMDEwMDAwMDBaMDYxDTALBgNVBAoM\nBHFpdHMxJTAjBgNVBAMMHHFpdHMgcGxhdGZvcm0gQ0EgZGV2IDIwMjYtMTEwdjAQ\nBgcqhkjOPQIBBgUrgQQAIgNiAARNkCpFe3g+D06xhtSoug+zxyiU12IyJOk3sCTv\nYDJJ9+L/PCbivml5OYDnWtQ/6Dnv+Z9MzUkN6cD6rQlwnpSLwA2NGQwSIe7+Lg5M\nva3Kf2/mMLsZ/M5yMg3ABj93u3qjRTBDMBIGA1UdEwEB/wQIMAYBAf8CAQAwDgYD\nVR0PAQH/BAQDAgEGMB0GA1UdDgQWBBTalzOO5LP/feawoLkN0fJdAdj3+zAKBggq\nhkjOPQQDAwNoADBlAjBxtpC+P/HuX73hn5xp2Zgdmh8ebAo4yq7cQqJContZDg+Q\ndhfsCvhmtwsDdUEFt+oCMQDiJS9oEf+Vd4Gc+JZi4Bnb3S12p+91MoIePRokx4d9\n0oDBR7+JdWR+45FMyg1S7Hw=\n-----END CERTIFICATE-----\n",
+            "notAfter": "2026-01-01T00:00:00Z",
+            "serial": "9511d4330c2fd906e10752af9919d45e"
+          },
+          "contentType": "application/json",
+          "encoded": false
+        },
+        "headers": {
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "matchingRules": {
+          "body": {
+            "$.anchorId": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+                }
+              ]
+            },
+            "$.certificate": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$.chain": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$.notAfter": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}(:\\d{2}(\\.\\d{1,9})?)?(Z|[+-]\\d{2}:?\\d{2})$"
+                }
+              ]
+            },
+            "$.serial": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            }
+          },
+          "header": {
+            "Content-Type": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "application/json.*"
+                }
+              ]
+            }
+          }
+        },
+        "status": 201
+      },
+      "transport": "http",
+      "type": "Synchronous/HTTP"
+    }
+  ],
+  "metadata": {
+    "pactSpecification": {
+      "version": "4.0"
+    }
+  },
+  "provider": {
+    "name": "qits-certificates-service"
+  }
+}

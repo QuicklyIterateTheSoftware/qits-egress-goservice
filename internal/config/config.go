@@ -1,0 +1,283 @@
+// Package config loads and validates qits-egress-goservice's runtime configuration.
+package config
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Config holds every runtime setting of qits-egress-goservice.
+type Config struct {
+	Domain          string
+	Environment     string
+	ApplicationName string
+
+	// Management HTTP/HTTPS listeners (8080 / 443)
+	Addr        string
+	TLSAddr     string
+	IngressTLS  bool
+	IngressCORS bool
+
+	// Proxy listeners (8081 plain, 8082 mTLS, 8443 loopback interception)
+	ProxyAddr            string
+	TLSProxyEnabled      bool
+	TLSProxyAddr         string
+	TLSProxyOpenCheck    time.Duration
+	TLSProxySelfCheck    bool
+	TLSProxySelfInterval time.Duration
+	TLSProxySelfRetry    time.Duration
+	InterceptionAddr     string
+
+	// Database
+	DBRetryDeadline time.Duration
+
+	// IdP
+	IdpURL              string
+	IdpClientID         string
+	IdpClientSecret     string
+	IdpTimeout          time.Duration
+	TokenCacheTTL       time.Duration
+	JWKSRefreshCooldown time.Duration
+	ClockSkew           time.Duration
+
+	// Grant table & platform routes
+	GrantTablePublisher string
+	GrantsRefresh       time.Duration
+	PlatformOrigin      string
+	AllowPlainHTTP      bool
+
+	// Certificates & leaves
+	CertificatesURL          string
+	LeafRenewFraction        float64
+	LeafConcurrency          int
+	LeafBackoffMin           time.Duration
+	LeafBackoffMax           time.Duration
+	LeafTimeout              time.Duration
+	LeafCheckInterval        time.Duration
+	TLSSelfCheckEnabled      bool
+	TLSSelfCheckAnchorsEvery time.Duration
+	WorkloadCertEnabled      bool
+
+	// Passthrough
+	PassthroughEnabled      bool
+	PassthroughConnectPorts []int
+	PassthroughHTTPPorts    []int
+	PassthroughPlatformDom  string
+
+	// Claude hosts & credential refresh
+	ClaudeHosts         []string
+	ClaudeTokenURL      string
+	ClaudeClientID      string
+	ClaudeRefreshCheck  time.Duration
+	ClaudeRefreshMargin time.Duration
+	ClaudeReread        time.Duration
+	ClaudeTimeout       time.Duration
+
+	// Shutdown
+	ShutdownDelay   time.Duration
+	ShutdownTimeout time.Duration
+	ShutdownLinger  time.Duration
+
+	// Cutover proxy to legacy Java qits-egress ("off" disables each)
+	JavaManagementOrigin string
+	JavaProxyOrigin      string
+}
+
+// Load reads configuration from the process environment.
+func Load() (Config, error) {
+	var missing []string
+	req := func(key string) string {
+		v := strings.TrimSpace(os.Getenv(key))
+		if v == "" {
+			missing = append(missing, key)
+		}
+		return v
+	}
+	domain := req("QITS_DOMAIN")
+	req("QITS_RESOURCE_DB_URL")
+	clientID := req("QITS_RESOURCE_IDP_CLIENT_ID")
+	clientSecret := req("QITS_RESOURCE_IDP_CLIENT_SECRET")
+	if len(missing) > 0 {
+		return Config{}, fmt.Errorf("config: missing required environment variables: %s", strings.Join(missing, ", "))
+	}
+
+	env := getEnv("QITS_ENVIRONMENT", "dev")
+	appName := getEnv("QITS_EGRESS_APPLICATION", "qits-egress-goservice")
+
+	idpURL := getEnv("QITS_RESOURCE_IDP_URL", "https://idp.qits."+domain+"/idp")
+	if v := strings.TrimSpace(os.Getenv("QITS_EGRESS_IDP_URL")); v != "" {
+		idpURL = v
+	}
+
+	var errs []error
+	dur := func(key string, def time.Duration) time.Duration {
+		raw := strings.TrimSpace(os.Getenv(key))
+		if raw == "" {
+			return def
+		}
+		d, err := time.ParseDuration(raw)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s=%q: %w", key, raw, err))
+			return def
+		}
+		return d
+	}
+	boolEnv := func(key string, def bool) bool {
+		raw := strings.TrimSpace(os.Getenv(key))
+		if raw == "" {
+			return def
+		}
+		b, err := strconv.ParseBool(raw)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s=%q: %w", key, raw, err))
+			return def
+		}
+		return b
+	}
+	intEnv := func(key string, def int) int {
+		raw := strings.TrimSpace(os.Getenv(key))
+		if raw == "" {
+			return def
+		}
+		n, err := strconv.Atoi(raw)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s=%q: %w", key, raw, err))
+			return def
+		}
+		return n
+	}
+	floatEnv := func(key string, def float64) float64 {
+		raw := strings.TrimSpace(os.Getenv(key))
+		if raw == "" {
+			return def
+		}
+		f, err := strconv.ParseFloat(raw, 64)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s=%q: %w", key, raw, err))
+			return def
+		}
+		return f
+	}
+	portsEnv := func(key string, def []int) []int {
+		raw := strings.TrimSpace(os.Getenv(key))
+		if raw == "" {
+			return def
+		}
+		var out []int
+		for _, part := range strings.Split(raw, ",") {
+			part = strings.TrimSpace(part)
+			if part == "" {
+				continue
+			}
+			p, err := strconv.Atoi(part)
+			if err != nil || p < 1 || p > 65535 {
+				errs = append(errs, fmt.Errorf("%s: invalid port %q", key, part))
+				continue
+			}
+			out = append(out, p)
+		}
+		return out
+	}
+
+	hostsRaw := getEnv("QITS_EGRESS_CLAUDE_HOSTS", "api.anthropic.com,platform.claude.com,claude.ai")
+	var claudeHosts []string
+	for _, h := range strings.Split(hostsRaw, ",") {
+		h = strings.ToLower(strings.TrimSpace(h))
+		if h != "" {
+			claudeHosts = append(claudeHosts, h)
+		}
+	}
+
+	javaMgmt := normalizeOrigin(getEnv("QITS_EGRESS_JAVA_ORIGIN", "http://"+env+"-qits-egress:8080"))
+	javaProxy := normalizeOrigin(getEnv("QITS_EGRESS_JAVA_PROXY_ORIGIN", "http://"+env+"-qits-egress:8081"))
+
+	cfg := Config{
+		Domain:          domain,
+		Environment:     env,
+		ApplicationName: appName,
+
+		Addr:        getEnv("QITS_HTTP_ADDR", ":8080"),
+		TLSAddr:     getEnv("QITS_HTTPS_ADDR", ":443"),
+		IngressTLS:  boolEnv("QITS_INGRESS_TLS_ENABLED", true),
+		IngressCORS: boolEnv("QITS_INGRESS_CORS_ENABLED", true),
+
+		ProxyAddr:            getEnv("QITS_EGRESS_PROXY_ADDR", ":8081"),
+		TLSProxyEnabled:      boolEnv("QITS_EGRESS_TLS_PROXY_ENABLED", true),
+		TLSProxyAddr:         getEnv("QITS_EGRESS_TLS_PROXY_ADDR", ":8082"),
+		TLSProxyOpenCheck:    dur("QITS_EGRESS_TLS_PROXY_OPEN_CHECK", 5*time.Second),
+		TLSProxySelfCheck:    boolEnv("QITS_EGRESS_TLS_PROXY_SELF_CHECK_ENABLED", true),
+		TLSProxySelfInterval: dur("QITS_EGRESS_TLS_PROXY_SELF_CHECK_INTERVAL", time.Hour),
+		TLSProxySelfRetry:    dur("QITS_EGRESS_TLS_PROXY_SELF_CHECK_RETRY", time.Minute),
+		InterceptionAddr:     getEnv("QITS_EGRESS_TLS_ADDR", "127.0.0.1:8443"),
+
+		DBRetryDeadline: dur("QITS_DB_RETRY_DEADLINE", 15*time.Second),
+
+		IdpURL:              strings.TrimRight(idpURL, "/"),
+		IdpClientID:         clientID,
+		IdpClientSecret:     clientSecret,
+		IdpTimeout:          dur("QITS_EGRESS_IDP_TIMEOUT", 5*time.Second),
+		TokenCacheTTL:       dur("QITS_EGRESS_IDP_TOKEN_CACHE_TTL", 15*time.Second),
+		JWKSRefreshCooldown: dur("QITS_EGRESS_IDP_JWKS_REFRESH_COOLDOWN", 10*time.Second),
+		ClockSkew:           dur("QITS_EGRESS_IDP_CLOCK_SKEW", 30*time.Second),
+
+		GrantTablePublisher: getEnv("QITS_EGRESS_GRANT_TABLE_PUBLISHER", env+"-qits-deployments"),
+		GrantsRefresh:       dur("QITS_EGRESS_GRANTS_REFRESH", 5*time.Second),
+		PlatformOrigin:      getEnv("QITS_EGRESS_PLATFORM_ORIGIN", "https://{label}.qits."+domain),
+		AllowPlainHTTP:      boolEnv("QITS_EGRESS_ALLOW_PLAIN_HTTP", false),
+
+		CertificatesURL:          strings.TrimRight(getEnv("QITS_EGRESS_CERTIFICATES_URL", "https://certificates.qits."+domain+"/certificates"), "/"),
+		LeafRenewFraction:        floatEnv("QITS_EGRESS_LEAVES_RENEW_FRACTION", 0.6667),
+		LeafConcurrency:          intEnv("QITS_EGRESS_LEAVES_CONCURRENCY", 4),
+		LeafBackoffMin:           dur("QITS_EGRESS_LEAVES_BACKOFF_MIN", 30*time.Second),
+		LeafBackoffMax:           dur("QITS_EGRESS_LEAVES_BACKOFF_MAX", 10*time.Minute),
+		LeafTimeout:              dur("QITS_EGRESS_LEAVES_TIMEOUT", 10*time.Second),
+		LeafCheckInterval:        dur("QITS_EGRESS_LEAVES_CHECK_INTERVAL", 5*time.Second),
+		TLSSelfCheckEnabled:      boolEnv("QITS_EGRESS_TLS_SELF_CHECK_ENABLED", true),
+		TLSSelfCheckAnchorsEvery: dur("QITS_EGRESS_TLS_SELF_CHECK_ANCHORS_INTERVAL", 10*time.Minute),
+		WorkloadCertEnabled:      boolEnv("QITS_WORKLOAD_CERTIFICATE_ENABLED", true),
+
+		PassthroughEnabled:      boolEnv("QITS_EGRESS_PASSTHROUGH_ENABLED", true),
+		PassthroughConnectPorts: portsEnv("QITS_EGRESS_PASSTHROUGH_CONNECT_PORTS", []int{443}),
+		PassthroughHTTPPorts:    portsEnv("QITS_EGRESS_PASSTHROUGH_HTTP_PORTS", []int{80}),
+		PassthroughPlatformDom:  strings.ToLower(strings.TrimSpace(getEnv("QITS_EGRESS_PASSTHROUGH_PLATFORM_DOMAIN", "qits."+domain))),
+
+		ClaudeHosts:         claudeHosts,
+		ClaudeTokenURL:      getEnv("QITS_EGRESS_CLAUDE_TOKEN_URL", "https://platform.claude.com/v1/oauth/token"),
+		ClaudeClientID:      getEnv("QITS_EGRESS_CLAUDE_CLIENT_ID", "9d1c250a-e61b-44d9-88ed-5944d1962f5e"),
+		ClaudeRefreshCheck:  dur("QITS_EGRESS_CLAUDE_REFRESH_CHECK", 5*time.Minute),
+		ClaudeRefreshMargin: dur("QITS_EGRESS_CLAUDE_REFRESH_MARGIN", 60*time.Minute),
+		ClaudeReread:        dur("QITS_EGRESS_CLAUDE_REREAD", 30*time.Second),
+		ClaudeTimeout:       dur("QITS_EGRESS_CLAUDE_TIMEOUT", 30*time.Second),
+
+		ShutdownDelay:   dur("QITS_EGRESS_SHUTDOWN_DELAY", 10*time.Second),
+		ShutdownTimeout: dur("QITS_EGRESS_SHUTDOWN_TIMEOUT", 5*time.Minute),
+		ShutdownLinger:  dur("QITS_EGRESS_SHUTDOWN_LINGER", 10*time.Second),
+
+		JavaManagementOrigin: javaMgmt,
+		JavaProxyOrigin:      javaProxy,
+	}
+
+	if len(errs) > 0 {
+		return Config{}, errors.Join(errs...)
+	}
+	return cfg, nil
+}
+
+func getEnv(key, def string) string {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		return v
+	}
+	return def
+}
+
+func normalizeOrigin(v string) string {
+	v = strings.TrimSpace(v)
+	if v == "" || strings.EqualFold(v, "off") || strings.EqualFold(v, "none") || strings.EqualFold(v, "false") {
+		return ""
+	}
+	return strings.TrimRight(v, "/")
+}

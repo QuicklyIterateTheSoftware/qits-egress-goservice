@@ -1,0 +1,60 @@
+{
+  "formatVersion": 2,
+  "application": "qits-egress-goservice",
+  "entities": [
+    {
+      "entity": "qits.wohlben.eu/qits-egress-goservice/internal/store.EgressClaudeCredential",
+      "table": "egress_claude_credential",
+      "marking": "domain",
+      "reason": null,
+      "projectionOf": null,
+      "knownGap": null,
+      "dtos": [],
+      "operations": [
+        {
+          "operationId": "getClaudeCredential",
+          "method": "GET",
+          "path": "/egress/api/claude-credential",
+          "dto": "ClaudeCredentialStatus",
+          "kind": "schema",
+          "cardinality": "single"
+        },
+        {
+          "operationId": "putClaudeCredential",
+          "method": "PUT",
+          "path": "/egress/api/claude-credential",
+          "dto": null,
+          "kind": null,
+          "cardinality": "single"
+        }
+      ]
+    },
+    {
+      "entity": "qits.wohlben.eu/qits-egress-goservice/internal/store.EgressGrantTable",
+      "table": "egress_grant_table",
+      "marking": "domain",
+      "reason": null,
+      "projectionOf": null,
+      "knownGap": null,
+      "dtos": [],
+      "operations": [
+        {
+          "operationId": "getGrantTable",
+          "method": "GET",
+          "path": "/egress/api/grant-table",
+          "dto": null,
+          "kind": null,
+          "cardinality": "single"
+        },
+        {
+          "operationId": "putGrantTable",
+          "method": "PUT",
+          "path": "/egress/api/grant-table",
+          "dto": null,
+          "kind": null,
+          "cardinality": "single"
+        }
+      ]
+    }
+  ]
+}

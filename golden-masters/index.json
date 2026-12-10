@@ -1,0 +1,252 @@
+{
+  "formatVersion": 1,
+  "provider": "qits-egress",
+  "states": [
+    {
+      "name": "a claude credential is held",
+      "slug": "a-claude-credential-is-held",
+      "params": {
+        "authorization": "Bearer contract-qits-target-runner"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "getClaudeCredential",
+          "method": "GET",
+          "path": "/egress/api/claude-credential",
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "status": 200,
+          "file": "a-claude-credential-is-held/getClaudeCredential.json",
+          "frozen": {
+            "ids": [],
+            "instants": [
+              "$.expiresAt",
+              "$.refreshExpiresAt",
+              "$.updatedAt"
+            ],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "putClaudeCredential",
+          "method": "PUT",
+          "path": "/egress/api/claude-credential?mode=adopt",
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "body": {
+            "accessToken": "contract-handed-over-access-token",
+            "refreshToken": "contract-handed-over-refresh-token",
+            "expiresAt": 1796126400000,
+            "refreshTokenExpiresAt": 1827662400000,
+            "scopes": [
+              "user:inference",
+              "user:profile",
+              "user:sessions:claude_code"
+            ],
+            "subscriptionType": "max",
+            "rateLimitTier": "default_claude_max_20x"
+          },
+          "status": 409,
+          "file": "a-claude-credential-is-held/putClaudeCredential.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "a grant table is held",
+      "slug": "a-grant-table-is-held",
+      "params": {
+        "authorization": "Bearer contract-qits-deployments",
+        "version": "1764061200000"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "getGrantTable",
+          "method": "GET",
+          "path": "/egress/api/grant-table",
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "status": 200,
+          "file": "a-grant-table-is-held/getGrantTable.json",
+          "frozen": {
+            "ids": [],
+            "instants": [
+              "$.receivedAt"
+            ],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "putGrantTable",
+          "method": "PUT",
+          "path": "/egress/api/grant-table",
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "body": {
+            "version": 1764061200000,
+            "routes": [
+              {
+                "principal": "application:qits-edge",
+                "application": "qits-edge",
+                "environment": "dev",
+                "deployedVersion": "2026.1201.101010",
+                "name": "hetzner",
+                "target": "https://api.hetzner.cloud",
+                "secret": "HETZNER_DNS",
+                "inject": "bearer",
+                "methods": [
+                  "DELETE",
+                  "GET",
+                  "POST",
+                  "PUT"
+                ]
+              }
+            ],
+            "refused": []
+          },
+          "status": 204,
+          "file": null,
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "no claude credential is held",
+      "slug": "no-claude-credential-is-held",
+      "params": {
+        "authorization": "Bearer contract-qits-target-runner"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "getClaudeCredential",
+          "method": "GET",
+          "path": "/egress/api/claude-credential",
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "status": 200,
+          "file": "no-claude-credential-is-held/getClaudeCredential.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "putClaudeCredential",
+          "method": "PUT",
+          "path": "/egress/api/claude-credential?mode=adopt",
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "body": {
+            "accessToken": "contract-handed-over-access-token",
+            "refreshToken": "contract-handed-over-refresh-token",
+            "expiresAt": 1796126400000,
+            "refreshTokenExpiresAt": 1827662400000,
+            "scopes": [
+              "user:inference",
+              "user:profile",
+              "user:sessions:claude_code"
+            ],
+            "subscriptionType": "max",
+            "rateLimitTier": "default_claude_max_20x"
+          },
+          "status": 204,
+          "file": null,
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "no grant table is held",
+      "slug": "no-grant-table-is-held",
+      "params": {
+        "authorization": "Bearer contract-qits-deployments",
+        "version": "1764061200000"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "getGrantTable",
+          "method": "GET",
+          "path": "/egress/api/grant-table",
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "status": 404,
+          "file": "no-grant-table-is-held/getGrantTable.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "putGrantTable",
+          "method": "PUT",
+          "path": "/egress/api/grant-table",
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "body": {
+            "version": 1764061200000,
+            "routes": [
+              {
+                "principal": "application:qits-edge",
+                "application": "qits-edge",
+                "environment": "dev",
+                "deployedVersion": "2026.1201.101010",
+                "name": "hetzner",
+                "target": "https://api.hetzner.cloud",
+                "secret": "HETZNER_DNS",
+                "inject": "bearer",
+                "methods": [
+                  "DELETE",
+                  "GET",
+                  "POST",
+                  "PUT"
+                ]
+              }
+            ],
+            "refused": []
+          },
+          "status": 204,
+          "file": null,
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    }
+  ]
+}

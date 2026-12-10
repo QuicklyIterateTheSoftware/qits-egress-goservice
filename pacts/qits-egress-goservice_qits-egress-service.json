@@ -1,0 +1,237 @@
+{
+  "consumer": {
+    "name": "qits-egress-goservice"
+  },
+  "interactions": [
+    {
+      "comments": {
+        "references": {
+          "qits-call": {
+            "app": "qits-egress-service",
+            "operationId": "getClaudeCredential"
+          },
+          "qits-trigger": {
+            "app": "qits-egress-goservice",
+            "kind": "operation",
+            "operationId": "getClaudeCredential"
+          }
+        }
+      },
+      "description": "getClaudeCredential: getClaudeCredential (fallback to Java when neither holds a Claude login)",
+      "pending": false,
+      "providerStates": [
+        {
+          "name": "no claude credential is held",
+          "params": {
+            "authorization": "Bearer contract-qits-target-runner"
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "path": "/egress/api/claude-credential"
+      },
+      "response": {
+        "body": {
+          "content": {
+            "held": false,
+            "usable": false
+          },
+          "contentType": "application/json",
+          "encoded": false
+        },
+        "headers": {
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "matchingRules": {
+          "body": {
+            "$.held": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$.usable": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            }
+          },
+          "header": {
+            "Content-Type": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "application/json.*"
+                }
+              ]
+            }
+          }
+        },
+        "status": 200
+      },
+      "transport": "http",
+      "type": "Synchronous/HTTP"
+    },
+    {
+      "comments": {
+        "references": {
+          "qits-call": {
+            "app": "qits-egress-service",
+            "operationId": "getClaudeCredential"
+          },
+          "qits-trigger": {
+            "app": "qits-egress-goservice",
+            "kind": "operation",
+            "operationId": "getClaudeCredential"
+          }
+        }
+      },
+      "description": "getClaudeCredential: getClaudeCredential (fallback to Java while Go holds no Claude login)",
+      "pending": false,
+      "providerStates": [
+        {
+          "name": "a claude credential is held",
+          "params": {
+            "authorization": "Bearer contract-qits-target-runner"
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "path": "/egress/api/claude-credential"
+      },
+      "response": {
+        "body": {
+          "content": {
+            "held": true,
+            "usable": true
+          },
+          "contentType": "application/json",
+          "encoded": false
+        },
+        "headers": {
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "matchingRules": {
+          "body": {
+            "$.held": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$.usable": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            }
+          },
+          "header": {
+            "Content-Type": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "application/json.*"
+                }
+              ]
+            }
+          }
+        },
+        "status": 200
+      },
+      "transport": "http",
+      "type": "Synchronous/HTTP"
+    },
+    {
+      "comments": {
+        "references": {
+          "qits-call": {
+            "app": "qits-egress-service",
+            "operationId": "putGrantTable"
+          },
+          "qits-trigger": {
+            "app": "qits-egress-goservice",
+            "kind": "operation",
+            "operationId": "putGrantTable"
+          }
+        }
+      },
+      "description": "putGrantTable: putGrantTable (mirror pushed grant table to Java during cutover)",
+      "pending": false,
+      "providerStates": [
+        {
+          "name": "a grant table is held",
+          "params": {
+            "authorization": "Bearer contract-qits-deployments",
+            "version": 1764061200000
+          }
+        }
+      ],
+      "request": {
+        "body": {
+          "content": {
+            "refused": [],
+            "routes": [
+              {
+                "application": "qits-edge",
+                "deployedVersion": "2026.1201.101010",
+                "environment": "dev",
+                "inject": "bearer",
+                "methods": [
+                  "DELETE",
+                  "GET",
+                  "POST",
+                  "PUT"
+                ],
+                "name": "hetzner",
+                "principal": "application:qits-edge",
+                "secret": "HETZNER_DNS",
+                "target": "https://api.hetzner.cloud"
+              }
+            ],
+            "version": 1764061200000
+          },
+          "contentType": "application/json",
+          "encoded": false
+        },
+        "headers": {
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "method": "PUT",
+        "path": "/egress/api/grant-table"
+      },
+      "response": {
+        "status": 204
+      },
+      "transport": "http",
+      "type": "Synchronous/HTTP"
+    }
+  ],
+  "metadata": {
+    "pactSpecification": {
+      "version": "4.0"
+    }
+  },
+  "provider": {
+    "name": "qits-egress-service"
+  }
+}

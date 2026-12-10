@@ -1,0 +1,22 @@
+# How this repository releases: the packaged go-service recipe (qits-ci-service
+# ci/src/main/resources/release-archetypes/go-service.yml). QA vets and tests every module, checks
+# the sqlc code, and builds the image; a release pushes the image with its SBOM.
+#
+# While running beside qits-egress-service for the cutover (qits-3709), `application` is this
+# repository and `provider` is qits-egress-service so every deployed consumer pact is verified.
+archetype: go-service
+
+artifacts:
+  - { type: docker, name: qits/qits-egress-goservice, sbom: .sbom/sbom.json }
+  - { type: docs, name: "@apidocs/qits-egress-goservice", path: docs/openapi.yml }
+
+contracts:
+  application: qits-egress-goservice
+  provider: qits-egress-service
+  golden-masters: { from: golden-masters/, packages: [maven, npm, go] }
+  entities: docs/entities.json
+  database: docs/database/
+  pacts:
+    qits-idp-service: { packages: [maven] }
+    qits-certificates-service: { packages: [maven] }
+    qits-egress-service: { packages: [maven] }
