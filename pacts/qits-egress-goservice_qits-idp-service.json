@@ -31,11 +31,17 @@
       ],
       "request": {
         "body": {
-          "content": "grant_type=urn:ietf:params:oauth:grant-type:token-exchange&subject_token=qits_tok_0000000000000000000000000000000000000000001&subject_token_type=urn:ietf:params:oauth:token-type:access_token",
+          "content": "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Atoken-exchange&subject_token=qits_tok_0000000000000000000000000000000000000000001&subject_token_type=urn%3Aietf%3Aparams%3Aoauth%3Atoken-type%3Aaccess_token",
           "contentType": "application/x-www-form-urlencoded",
           "encoded": false
         },
         "generators": {
+          "body": {
+            "$.subject_token": {
+              "expression": "${subjectToken}",
+              "type": "ProviderState"
+            }
+          },
           "header": {
             "Authorization": {
               "expression": "${authorization}",
@@ -52,6 +58,16 @@
           ]
         },
         "matchingRules": {
+          "body": {
+            "$.subject_token": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            }
+          },
           "header": {
             "Authorization": {
               "combine": "AND",
@@ -144,11 +160,17 @@
       ],
       "request": {
         "body": {
-          "content": "grant_type=urn:ietf:params:oauth:grant-type:token-exchange&subject_token=0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001&subject_token_type=urn:ietf:params:oauth:token-type:access_token",
+          "content": "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Atoken-exchange&subject_token=0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001&subject_token_type=urn%3Aietf%3Aparams%3Aoauth%3Atoken-type%3Aaccess_token",
           "contentType": "application/x-www-form-urlencoded",
           "encoded": false
         },
         "generators": {
+          "body": {
+            "$.subject_token": {
+              "expression": "${subjectToken}",
+              "type": "ProviderState"
+            }
+          },
           "header": {
             "Authorization": {
               "expression": "${authorization}",
@@ -165,6 +187,16 @@
           ]
         },
         "matchingRules": {
+          "body": {
+            "$.subject_token": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            }
+          },
           "header": {
             "Authorization": {
               "combine": "AND",
