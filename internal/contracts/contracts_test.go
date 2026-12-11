@@ -14,8 +14,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -26,7 +24,6 @@ import (
 	"qits.wohlben.eu/qits-egress-goservice/internal/identity"
 	"qits.wohlben.eu/qits-egress-goservice/internal/testkit"
 	"qits.wohlben.eu/qits-egress-goservice/internal/tlsleaf"
-	"qits.wohlben.eu/qits-egress-goservice/internal/upstream"
 	idpgoldenmasters "qits.wohlben.eu/qits-idp-golden-masters"
 	"qits.wohlben.eu/qits-integrations-golib/auth"
 	"qits.wohlben.eu/qits-integrations-golib/contracts"
@@ -212,74 +209,11 @@ func ownPacts(t *testing.T) []contracts.ConsumerPact {
 		},
 	)
 
-	// 5. Temporary cutover pact against legacy Java qits-egress-service
-	egressMasters := contracts.MustReadGoldenMasters(t, os.DirFS(root), "qits-egress-service")
-	egressCutoverPact := egressMasters.Pact(t, decl.Repository, nil,
-		contracts.GoldenRow{
-			Trigger:     contracts.OnOperation("getClaudeCredential"),
-			State:       stateClaudeHeld,
-			OperationID: "getClaudeCredential",
-			Variant:     "(fallback to Java while Go holds no Claude login)",
-			Client:      "internal/upstream.Client.GetClaudeCredential",
-			Consumes:    []string{"held", "usable"},
-			Call: func(ctx context.Context, base string, op contracts.Operation) error {
-				c := upstream.New(base, "")
-				status, body, err := c.GetClaudeCredential(ctx, op.Params["authorization"])
-				if err != nil {
-					return err
-				}
-				if status != http.StatusOK || len(body) == 0 {
-					return fmt.Errorf("expected 200 JSON, got %d", status)
-				}
-				return nil
-			},
-		},
-		contracts.GoldenRow{
-			Trigger:     contracts.OnOperation("getClaudeCredential"),
-			State:       stateNoClaudeHeld,
-			OperationID: "getClaudeCredential",
-			Variant:     "(fallback to Java when neither holds a Claude login)",
-			Client:      "internal/upstream.Client.GetClaudeCredential",
-			Consumes:    []string{"held", "usable"},
-			Call: func(ctx context.Context, base string, op contracts.Operation) error {
-				c := upstream.New(base, "")
-				status, body, err := c.GetClaudeCredential(ctx, op.Params["authorization"])
-				if err != nil {
-					return err
-				}
-				if status != http.StatusOK || len(body) == 0 {
-					return fmt.Errorf("expected 200 JSON, got %d", status)
-				}
-				return nil
-			},
-		},
-		contracts.GoldenRow{
-			Trigger:     contracts.OnOperation("putGrantTable"),
-			State:       stateGrantTableHeld,
-			OperationID: "putGrantTable",
-			Variant:     "(mirror pushed grant table to Java during cutover)",
-			Client:      "internal/upstream.Client.MirrorGrantTable",
-			Call: func(ctx context.Context, base string, op contracts.Operation) error {
-				c := upstream.New(base, "")
-				status, err := c.MirrorGrantTable(ctx, op.Params["authorization"], op.Body)
-				if err != nil {
-					return err
-				}
-				if status != http.StatusNoContent {
-					return fmt.Errorf("expected 204, got %d", status)
-				}
-				return nil
-			},
-		},
-	)
-
-	_ = filepath.Join(root, "golden-masters")
 	return []contracts.ConsumerPact{
 		idpLibPact,
 		idpExchangePact,
 		certsLibPact,
 		certsOwnPact,
-		egressCutoverPact,
 	}
 }
 

@@ -403,35 +403,21 @@ func TestClaudeInterceptionPlaceholderRefreshAndScrubbing(t *testing.T) {
 	}
 }
 
-func TestForwardDoorAndCutoverJavaProxyFallback(t *testing.T) {
-	// Fake legacy Java qits-egress :8081 that handles CONNECT api.anthropic.com:443
-	var javaSawBearer string
-	javaProxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodConnect {
-			javaSawBearer = r.Header.Get("Proxy-Authorization")
-			hj := w.(http.Hijacker)
-			c, _, err := hj.Hijack()
-			if err != nil {
-				return
-			}
-			defer c.Close()
-			_, _ = io.WriteString(c, "HTTP/1.1 200 Connection Established\r\n\r\n")
-			_, _ = io.WriteString(c, "HELLO_FROM_JAVA_EGRESS")
-			return
-		}
+func TestForwardDoorWebSocketSplice(t *testing.T) {
+	pubUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte("JAVA_HTTP_FALLBACK"))
+		_, _ = w.Write([]byte("HELLO_VIA_FORWARD"))
 	}))
-	defer javaProxy.Close()
+	defer pubUpstream.Close()
 
-	// Note: Go holds NO Claude credential and NO HETZNER_DNS secret -> both fall back cleanly to Java!
 	env := testkit.Start(t, testkit.Options{
-		JavaProxyOrigin: javaProxy.URL,
-		AllowPlainHTTP:  true,
+		PassthroughNet: fakeNet{
+			resolved: map[string][]netip.Addr{"fwd.example.org": {netip.MustParseAddr("203.0.113.7")}},
+			dialAddr: pubUpstream.Listener.Addr().String(),
+		},
 	})
-	projTok := env.Idp.Mint(t, []string{"qits:agent"}, map[string]any{"sub": "ag-1", "project": "p1"})
+	projTok := env.Idp.Mint(t, []string{"qits:agent"}, map[string]any{"sub": "ag-1", "agent": "ag-1", "project": "p1"})
 
-	// Connect through /egress/api/forward WebSocket with projTok
 	wsURL := "ws" + strings.TrimPrefix(env.URL, "http") + "/egress/api/forward"
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -443,24 +429,17 @@ func TestForwardDoorAndCutoverJavaProxyFallback(t *testing.T) {
 	}
 	defer ws.CloseNow()
 
-	// Send CONNECT api.anthropic.com:443 WITHOUT Proxy-Authorization -> ForwardDoor attributes caller
-	// AND Go tunnels CONNECT to Java :8081 passing Forward's bearer!
-	if err := ws.Write(ctx, websocket.MessageBinary, []byte("CONNECT api.anthropic.com:443 HTTP/1.1\r\nHost: api.anthropic.com:443\r\n\r\n")); err != nil {
+	// Send plain-HTTP passthrough request WITHOUT Proxy-Authorization -> ForwardDoor attributes caller
+	if err := ws.Write(ctx, websocket.MessageBinary, []byte("GET http://fwd.example.org/hello HTTP/1.1\r\nHost: fwd.example.org\r\nConnection: close\r\n\r\n")); err != nil {
 		t.Fatal(err)
 	}
 	var got strings.Builder
-	for !strings.Contains(got.String(), "HELLO_FROM_JAVA_EGRESS") {
+	for !strings.Contains(got.String(), "HELLO_VIA_FORWARD") {
 		_, data, err := ws.Read(ctx)
 		if err != nil {
 			t.Fatalf("read from forward ws failed (got %q): %v", got.String(), err)
 		}
 		got.Write(data)
-	}
-	if !strings.Contains(got.String(), "200 Connection Established") {
-		t.Fatalf("expected 200 Connection Established, got %q", got.String())
-	}
-	if javaSawBearer != "Bearer "+projTok {
-		t.Fatalf("expected Java to receive forwarded caller bearer, got %q", javaSawBearer)
 	}
 }
 

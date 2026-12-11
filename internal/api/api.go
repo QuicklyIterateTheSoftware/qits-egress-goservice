@@ -17,7 +17,6 @@ import (
 	"qits.wohlben.eu/qits-egress-goservice/internal/claude"
 	"qits.wohlben.eu/qits-egress-goservice/internal/grants"
 	"qits.wohlben.eu/qits-egress-goservice/internal/store"
-	"qits.wohlben.eu/qits-egress-goservice/internal/upstream"
 	"qits.wohlben.eu/qits-integrations-golib/apidocs"
 	"qits.wohlben.eu/qits-integrations-golib/auth"
 	"qits.wohlben.eu/qits-integrations-golib/health"
@@ -44,10 +43,9 @@ const (
 type Handler struct {
 	Repo         *store.Repository
 	Grants       *grants.Index
-	ClaudeCreds  *claude.Credentials
-	ForwardDoor  http.Handler
-	JavaUpstream *upstream.Client
-	Validator    *auth.Validator
+	ClaudeCreds *claude.Credentials
+	ForwardDoor http.Handler
+	Validator   *auth.Validator
 	Probes       *health.Registry
 	Publisher    string // expected sub of qits-deployments client, e.g. "dev-qits-deployments"
 	Environment  string
@@ -146,7 +144,6 @@ func (h Handler) putGrantTable(w http.ResponseWriter, r *http.Request) {
 		if h.Grants != nil {
 			h.Grants.Adopt(table)
 		}
-		h.mirrorGrantTableToJava(r, canonical)
 		w.WriteHeader(http.StatusNoContent)
 	case store.OutcomeUnchanged:
 		w.WriteHeader(http.StatusNoContent)
@@ -155,18 +152,6 @@ func (h Handler) putGrantTable(w http.ResponseWriter, r *http.Request) {
 			"error": "the table is older than the one held",
 			"held":  stored.Held,
 		})
-	}
-}
-
-func (h Handler) mirrorGrantTableToJava(r *http.Request, canonical []byte) {
-	if h.JavaUpstream == nil || !h.JavaUpstream.HasManagement() {
-		return
-	}
-	authHeader := r.Header.Get("Authorization")
-	if status, err := h.JavaUpstream.MirrorGrantTable(r.Context(), authHeader, canonical); err != nil {
-		h.logger().Warn("best-effort grant-table mirror to Java qits-egress failed", "error", err)
-	} else if status >= 400 && status != http.StatusConflict {
-		h.logger().Warn("best-effort grant-table mirror to Java qits-egress returned non-2xx", "status", status)
 	}
 }
 
@@ -380,17 +365,6 @@ func (h Handler) getClaudeCredential(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if held == nil {
-		// During cutover, if Go holds no Claude login yet, fall back to Java :8080 so
-		// qits-system-runner-daemon continues seeing PRESENT without flapping.
-		if h.JavaUpstream != nil && h.JavaUpstream.HasManagement() {
-			status, body, uerr := h.JavaUpstream.GetClaudeCredential(r.Context(), r.Header.Get("Authorization"))
-			if uerr == nil && status == http.StatusOK && len(body) > 0 {
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(http.StatusOK)
-				_, _ = w.Write(body)
-				return
-			}
-		}
 		writeJSON(w, http.StatusOK, claudeCredentialStatusWire{
 			Held:   false,
 			Usable: false,

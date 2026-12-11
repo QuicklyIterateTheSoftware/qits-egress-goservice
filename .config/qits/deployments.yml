@@ -1,14 +1,7 @@
 # How qits-deployments deploys qits-egress-goservice (qits-3709).
-#
-# During the cutover beside Java qits-egress, `takes_host_from: qits-egress` allows both
-# deployments to claim `egress` until Java qits-egress releases it (or is retired), and
-# QITS_EGRESS_JAVA_ORIGIN / QITS_EGRESS_JAVA_PROXY_ORIGIN default to
-# http://<QITS_ENVIRONMENT>-qits-egress:8080 and :8081 so unmigrated secret routes and the held
-# Claude login keep flowing without interruption. Set both to `off` and remove takes_host_from once
-# Java qits-egress-service is retired.
+# Owns the platform `egress` host directly after retiring Java qits-egress-service.
 
 host: egress
-takes_host_from: qits-egress
 
 routes: /egress
 

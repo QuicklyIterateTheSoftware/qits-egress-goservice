@@ -34,8 +34,6 @@ func TestRunBootsAndServesHealth(t *testing.T) {
 	t.Setenv("QITS_EGRESS_SHUTDOWN_DELAY", "0s")
 	t.Setenv("QITS_EGRESS_SHUTDOWN_TIMEOUT", "2s")
 	t.Setenv("QITS_EGRESS_SHUTDOWN_LINGER", "0s")
-	t.Setenv("QITS_EGRESS_JAVA_ORIGIN", "off")
-	t.Setenv("QITS_EGRESS_JAVA_PROXY_ORIGIN", "off")
 	t.Setenv("QITS_TELEMETRY_ENDPOINT", "")
 
 	ctx, cancel := context.WithCancel(context.Background())

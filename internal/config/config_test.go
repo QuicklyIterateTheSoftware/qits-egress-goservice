@@ -27,22 +27,14 @@ func TestLoadDefaultsAndOverrides(t *testing.T) {
 	if cfg.GrantTablePublisher != "dev-qits-deployments" {
 		t.Fatalf("unexpected publisher: %q", cfg.GrantTablePublisher)
 	}
-	if cfg.JavaManagementOrigin != "http://dev-qits-egress:8080" || cfg.JavaProxyOrigin != "http://dev-qits-egress:8081" {
-		t.Fatalf("unexpected java cutover defaults: mgmt=%q proxy=%q", cfg.JavaManagementOrigin, cfg.JavaProxyOrigin)
-	}
 	if cfg.ShutdownDelay != 10*time.Second || cfg.ShutdownTimeout != 5*time.Minute || cfg.ShutdownLinger != 10*time.Second {
 		t.Fatalf("unexpected shutdown defaults: %+v", cfg)
 	}
 
-	t.Setenv("QITS_EGRESS_JAVA_ORIGIN", "off")
-	t.Setenv("QITS_EGRESS_JAVA_PROXY_ORIGIN", "OFF")
 	t.Setenv("QITS_EGRESS_PASSTHROUGH_CONNECT_PORTS", "443,8443")
 	cfg2, err := Load()
 	if err != nil {
 		t.Fatalf("Load override failed: %v", err)
-	}
-	if cfg2.JavaManagementOrigin != "" || cfg2.JavaProxyOrigin != "" {
-		t.Fatalf("expected off to disable java origins, got %q / %q", cfg2.JavaManagementOrigin, cfg2.JavaProxyOrigin)
 	}
 	if len(cfg2.PassthroughConnectPorts) != 2 || cfg2.PassthroughConnectPorts[1] != 8443 {
 		t.Fatalf("unexpected connect ports: %v", cfg2.PassthroughConnectPorts)

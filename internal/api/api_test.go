@@ -15,18 +15,7 @@ import (
 func TestMain(m *testing.M) { testkit.Main(m) }
 
 func TestGrantTableLifecycleAndAuth(t *testing.T) {
-	var mirrored atomic.Int32
-	javaMgmt := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPut && r.URL.Path == "/egress/api/grant-table" {
-			mirrored.Add(1)
-			w.WriteHeader(http.StatusNoContent)
-			return
-		}
-		w.WriteHeader(http.StatusNotFound)
-	}))
-	defer javaMgmt.Close()
-
-	env := testkit.Start(t, testkit.Options{JavaMgmtOrigin: javaMgmt.URL})
+	env := testkit.Start(t, testkit.Options{})
 	pubTok := env.Idp.Mint(t, []string{"qits:system", "clients/dev-qits-deployments"}, map[string]any{"sub": "dev-qits-deployments"})
 	otherSysTok := env.Idp.Mint(t, []string{"qits:system", "clients/dev-qits-other"}, map[string]any{"sub": "dev-qits-other"})
 	agentTok := env.Idp.Mint(t, []string{"qits:agent"}, map[string]any{"sub": "agent-1"})
@@ -53,13 +42,10 @@ func TestGrantTableLifecycleAndAuth(t *testing.T) {
 		t.Fatalf("expected 400 for version 0, got %d", res.StatusCode)
 	}
 
-	// Valid PUT -> 204 and mirrored to Java
+	// Valid PUT -> 204
 	res, _ = env.Request(t, http.MethodPut, "/egress/api/grant-table", pubTok, `{"version":100,"routes":[],"refused":[]}`)
 	if res.StatusCode != http.StatusNoContent {
 		t.Fatalf("expected 204, got %d", res.StatusCode)
-	}
-	if mirrored.Load() != 1 {
-		t.Fatalf("expected 1 mirror call to Java, got %d", mirrored.Load())
 	}
 
 	// Idempotent same version -> 204
@@ -81,17 +67,7 @@ func TestGrantTableLifecycleAndAuth(t *testing.T) {
 	}
 }
 
-func TestClaudeCredentialDoorAndJavaFallback(t *testing.T) {
-	javaMgmt := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet && r.URL.Path == "/egress/api/claude-credential" {
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"held":true,"usable":true,"source":"hand-over java-runner"}`))
-			return
-		}
-		w.WriteHeader(http.StatusNotFound)
-	}))
-	defer javaMgmt.Close()
-
+func TestClaudeCredentialDoor(t *testing.T) {
 	var refreshStatus atomic.Int32
 	refreshStatus.Store(200)
 	claudeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -112,15 +88,14 @@ func TestClaudeCredentialDoorAndJavaFallback(t *testing.T) {
 	defer claudeSrv.Close()
 
 	env := testkit.Start(t, testkit.Options{
-		JavaMgmtOrigin: javaMgmt.URL,
 		ClaudeTokenURL: claudeSrv.URL + "/v1/oauth/token",
 	})
 	runnerTok := env.Idp.Mint(t, []string{"qits:target-runner"}, map[string]any{"sub": "runner-1"})
 
-	// While Go holds none, GET falls back to Java!
+	// Empty state returns held: false, usable: false
 	res, body := env.Request(t, http.MethodGet, "/egress/api/claude-credential", runnerTok, "")
-	if res.StatusCode != http.StatusOK || !strings.Contains(body, `"held":true`) || !strings.Contains(body, "java-runner") {
-		t.Fatalf("expected Java fallback status, got %d %s", res.StatusCode, body)
+	if res.StatusCode != http.StatusOK || !strings.Contains(body, `"held":false`) {
+		t.Fatalf("expected held:false status, got %d %s", res.StatusCode, body)
 	}
 
 	// Placeholder rejected -> 400

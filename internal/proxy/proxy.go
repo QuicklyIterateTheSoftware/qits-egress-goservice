@@ -25,7 +25,6 @@ import (
 	"qits.wohlben.eu/qits-egress-goservice/internal/grants"
 	"qits.wohlben.eu/qits-egress-goservice/internal/identity"
 	"qits.wohlben.eu/qits-egress-goservice/internal/tlsleaf"
-	"qits.wohlben.eu/qits-egress-goservice/internal/upstream"
 )
 
 // WorkloadCertProvider supplies the rotating workload certificate and platform CA PEM bundle for 8082 mTLS.
@@ -46,9 +45,8 @@ type Options struct {
 	Leaves          *tlsleaf.Manager
 	ClaudeHosts     *ClaudeHosts
 	ClaudeCreds     *claude.Credentials
-	Passthrough     *Passthrough
-	Forwards        *ForwardedCallers
-	JavaUpstream    *upstream.Client
+	Passthrough *Passthrough
+	Forwards    *ForwardedCallers
 
 	ProxyAddr        string
 	InterceptionAddr string
@@ -570,10 +568,6 @@ func (p *EgressProxy) handleGateway(call *callContext) {
 
 	table := p.currentTable()
 	if table == nil {
-		if p.canFallbackToJava(call.bearer) {
-			p.proxyHTTPToJava(call, true)
-			return
-		}
 		call.audit.Deny("no-table")
 		drainAndWriteJSON(call.w, call.r, http.StatusServiceUnavailable, map[string]any{"error": "no grant table yet"})
 		call.exchange.Settle(http.StatusServiceUnavailable)
@@ -664,10 +658,6 @@ func (p *EgressProxy) handleAbsolute(call *callContext, preParsed *AbsoluteTarge
 	}
 
 	if table == nil {
-		if p.canFallbackToJava(call.bearer) && preParsed == nil {
-			p.proxyHTTPToJava(call, false)
-			return
-		}
 		call.audit.Deny("no-table")
 		drainAndWriteJSON(call.w, call.r, http.StatusServiceUnavailable, map[string]any{"error": "no grant table yet"})
 		call.exchange.Settle(http.StatusServiceUnavailable)
@@ -734,29 +724,15 @@ func (p *EgressProxy) handleConnect(call *callContext) {
 			return
 		}
 		call.audit.Route(granted.Name)
-		// Cutover fallback: if this non-self-check secret route's secret is not yet configured in Go,
-		// tunnel CONNECT directly to Java qits-egress:8081 where the secret lives.
-		if granted.Secret != "" && granted.Name != "tls-self-check" {
-			if _, ok := p.opts.Secrets.Get(granted.Secret); !ok && p.canFallbackToJava(call.bearer) {
-				p.proxyConnectToJava(call, authority)
-				return
-			}
-		}
 		p.openInterceptedTunnel(call, authority, granted)
 		return
 	}
 
-	// Claude hosts (only intercept when Go holds a usable login; during cutover, if Go has no
-	// login yet and Java proxy is active, tunnel CONNECT to Java so running Claude agents never drop).
+	// Claude hosts (only intercept when Go holds a usable login; otherwise blind passthrough).
 	if p.opts.ClaudeHosts != nil && p.opts.ClaudeHosts.Serves(call.verdict.Principal, authority.Host, authority.Port) {
 		if p.opts.ClaudeCreds != nil && p.opts.ClaudeCreds.Usable() {
 			call.audit.Route("claude")
 			p.openInterceptedTunnel(call, authority, nil)
-			return
-		}
-		if p.canFallbackToJava(call.bearer) {
-			call.audit.Route("claude")
-			p.proxyConnectToJava(call, authority)
 			return
 		}
 	}
@@ -768,10 +744,6 @@ func (p *EgressProxy) handleConnect(call *callContext) {
 	}
 
 	if table == nil {
-		if p.canFallbackToJava(call.bearer) {
-			p.proxyConnectToJava(call, authority)
-			return
-		}
 		call.audit.Deny("no-table")
 		drainAndWriteJSON(call.w, call.r, http.StatusServiceUnavailable, map[string]any{"error": "no grant table yet"})
 		call.exchange.Settle(http.StatusServiceUnavailable)
@@ -827,10 +799,6 @@ func (p *EgressProxy) serveGrantedRoute(call *callContext, route *grants.Compile
 	} else {
 		secretVal, ok := p.opts.Secrets.Get(route.Secret)
 		if !ok {
-			if p.canFallbackToJava(call.bearer) && route.Name != "tls-self-check" {
-				p.proxyHTTPToJava(call, isGateway)
-				return
-			}
 			call.audit.Deny("no-secret")
 			drainAndWriteJSON(call.w, call.r, http.StatusBadGateway, map[string]any{"error": "secret not configured"})
 			call.exchange.Settle(http.StatusBadGateway)
@@ -1132,47 +1100,6 @@ func (p *EgressProxy) openInterceptedTunnel(call *callContext, authority *Connec
 	})
 }
 
-func (p *EgressProxy) proxyConnectToJava(call *callContext, authority *ConnectAuthority) {
-	call.audit.Upstream("java-egress")
-	upConn, status, body, err := p.opts.JavaUpstream.ProxyConnect(call.r.Context(), authority.String(), call.bearer)
-	if err != nil {
-		if status > 0 {
-			call.audit.Deny("java-refused").UpstreamAnswered()
-			call.w.Header().Set("Content-Type", "application/json")
-			call.w.WriteHeader(status)
-			_, _ = call.w.Write(body)
-			call.exchange.Settle(status)
-			return
-		}
-		call.audit.Allow()
-		drainAndWriteJSON(call.w, call.r, http.StatusBadGateway, map[string]any{"error": "the tunnel cannot be opened"})
-		call.exchange.Settle(http.StatusBadGateway)
-		return
-	}
-	call.audit.Allow().UpstreamAnswered()
-	hijackAndSpliceConnect(call, upConn, nil)
-}
-
-func (p *EgressProxy) proxyHTTPToJava(call *callContext, isGateway bool) {
-	call.audit.Allow().Upstream("java-egress")
-	resp, err := p.opts.JavaUpstream.ForwardHTTP(call.r.Context(), call.r, call.bearer, isGateway)
-	if err != nil {
-		drainAndWriteJSON(call.w, call.r, http.StatusBadGateway, map[string]any{"error": "upstream unreachable"})
-		call.exchange.Settle(http.StatusBadGateway)
-		return
-	}
-	defer resp.Body.Close()
-	call.audit.UpstreamAnswered()
-	outHeaders := resp.Header.Clone()
-	StripHopByHop(outHeaders)
-	copyHeaders(call.w.Header(), outHeaders)
-	call.w.WriteHeader(resp.StatusCode)
-	if carriesBody(call.r.Method, resp.StatusCode) {
-		_, _ = copyFlush(call.w, resp.Body)
-	}
-	call.exchange.Settle(resp.StatusCode)
-}
-
 func (p *EgressProxy) roundTripAndWrite(
 	call *callContext,
 	targetURL string,
@@ -1284,10 +1211,6 @@ func (p *EgressProxy) currentTable() *grants.Table {
 		return nil
 	}
 	return p.opts.Grants.Current()
-}
-
-func (p *EgressProxy) canFallbackToJava(bearer string) bool {
-	return p.opts.JavaUpstream != nil && p.opts.JavaUpstream.HasProxy() && bearer != ""
 }
 
 func hijackAndSpliceConnect(call *callContext, upConn net.Conn, onRelease func()) {

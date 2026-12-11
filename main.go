@@ -23,7 +23,6 @@ import (
 	"qits.wohlben.eu/qits-egress-goservice/internal/proxy"
 	"qits.wohlben.eu/qits-egress-goservice/internal/store"
 	"qits.wohlben.eu/qits-egress-goservice/internal/tlsleaf"
-	"qits.wohlben.eu/qits-egress-goservice/internal/upstream"
 	"qits.wohlben.eu/qits-egress-goservice/migrations"
 	"qits.wohlben.eu/qits-integrations-golib/auth"
 	"qits.wohlben.eu/qits-integrations-golib/db"
@@ -199,7 +198,6 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) (err error
 		Timeout:      cfg.IdpTimeout,
 	})
 
-	javaUpstream := upstream.New(cfg.JavaManagementOrigin, cfg.JavaProxyOrigin)
 	forwards := proxy.NewForwardedCallers()
 	secrets := proxy.LoadSecretsFromEnv()
 	passthrough := proxy.NewPassthrough(
@@ -220,7 +218,6 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) (err error
 		ClaudeCreds:      claudeCreds,
 		Passthrough:      passthrough,
 		Forwards:         forwards,
-		JavaUpstream:     javaUpstream,
 		ProxyAddr:        cfg.ProxyAddr,
 		InterceptionAddr: cfg.InterceptionAddr,
 		TLSProxyEnabled:  cfg.TLSProxyEnabled,
@@ -293,10 +290,9 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) (err error
 	appHandler := api.New(api.Handler{
 		Repo:         repo,
 		Grants:       grantIdx,
-		ClaudeCreds:  claudeCreds,
-		ForwardDoor:  forwardDoor,
-		JavaUpstream: javaUpstream,
-		Validator:    validator,
+		ClaudeCreds: claudeCreds,
+		ForwardDoor: forwardDoor,
+		Validator:   validator,
 		Probes:       &probes,
 		Publisher:    cfg.GrantTablePublisher,
 		Environment:  cfg.Environment,
@@ -338,8 +334,6 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) (err error
 		"tls", secure != nil,
 		"proxyPort", egressProxy.ProxyPort(),
 		"interceptionPort", egressProxy.InterceptionPort(),
-		"javaMgmtProxy", javaUpstream.HasManagement(),
-		"javaTrafficProxy", javaUpstream.HasProxy(),
 	)
 	if listening != nil {
 		listening(plain.Addr(), secure)

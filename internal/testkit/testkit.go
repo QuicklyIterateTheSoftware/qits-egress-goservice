@@ -40,7 +40,6 @@ import (
 	"qits.wohlben.eu/qits-egress-goservice/internal/proxy"
 	"qits.wohlben.eu/qits-egress-goservice/internal/store"
 	"qits.wohlben.eu/qits-egress-goservice/internal/tlsleaf"
-	"qits.wohlben.eu/qits-egress-goservice/internal/upstream"
 	"qits.wohlben.eu/qits-egress-goservice/migrations"
 	"qits.wohlben.eu/qits-integrations-golib/auth"
 	"qits.wohlben.eu/qits-integrations-golib/db"
@@ -311,11 +310,9 @@ func Database(t testing.TB) *db.Pool {
 type Options struct {
 	Secrets          map[string]string
 	PlatformOrigin   string
-	AllowPlainHTTP   bool
-	ClaudeTokenURL   string
-	JavaMgmtOrigin   string
-	JavaProxyOrigin  string
-	PassthroughNet   proxy.PassthroughNetwork
+	AllowPlainHTTP bool
+	ClaudeTokenURL string
+	PassthroughNet proxy.PassthroughNetwork
 	ClaudeDialer     proxy.ClaudeDialer
 	WorkloadTLS      proxy.WorkloadCertProvider
 	Now              func() time.Time
@@ -414,7 +411,6 @@ func Start(t testing.TB, opts Options) *Env {
 		ClientSecret: "test-secret",
 		Timeout:      5 * time.Second,
 	})
-	javaUp := upstream.New(opts.JavaMgmtOrigin, opts.JavaProxyOrigin)
 	forwards := proxy.NewForwardedCallers()
 	pt := proxy.NewPassthrough(true, []int{443}, []int{80}, "qits.example.test", opts.PassthroughNet)
 
@@ -428,7 +424,6 @@ func Start(t testing.TB, opts Options) *Env {
 		ClaudeCreds:      claudeCreds,
 		Passthrough:      pt,
 		Forwards:         forwards,
-		JavaUpstream:     javaUp,
 		ProxyAddr:        "127.0.0.1:0",
 		InterceptionAddr: "127.0.0.1:0",
 		TLSProxyEnabled:  opts.WorkloadTLS != nil,
@@ -460,10 +455,9 @@ func Start(t testing.TB, opts Options) *Env {
 	h := api.Handler{
 		Repo:         repo,
 		Grants:       grantIdx,
-		ClaudeCreds:  claudeCreds,
-		ForwardDoor:  forwardDoor,
-		JavaUpstream: javaUp,
-		Validator:    validator,
+		ClaudeCreds: claudeCreds,
+		ForwardDoor: forwardDoor,
+		Validator:   validator,
 		Probes:       &probes,
 		Publisher:    "dev-qits-deployments",
 		Environment:  "dev",

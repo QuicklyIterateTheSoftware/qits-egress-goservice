@@ -13,10 +13,6 @@ The platform's egress gateway in Go, replacing the native Quarkus `qits-egress-s
 - `8082` (mTLS proxy): same handler over TLS with rotating workload certificate (`trust.Workload`) and anchors-only client cert authentication (`trust.Anchors`).
 - `127.0.0.1:8443` (loopback TLS interception): per-host leaf certificates issued by `qits-certificates` (`POST /certificates/api/leaves`), picked per handshake by SNI.
 
-## Cutover proxy
-
-During the cutover beside Java `qits-egress`, `QITS_EGRESS_JAVA_ORIGIN` (default `http://<env>-qits-egress:8080`) and `QITS_EGRESS_JAVA_PROXY_ORIGIN` (default `http://<env>-qits-egress:8081`) forward only unmigrated secret routes and Claude traffic (while Go holds no Claude credential yet) to Java `qits-egress`. Set both to `off` once secrets and the Claude credential live in Go.
-
 ## Build & test
 
 ```bash

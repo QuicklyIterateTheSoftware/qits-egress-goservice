@@ -1,6 +1,6 @@
 {
   "formatVersion": 2,
-  "application": "qits-egress-goservice",
+  "application": "qits-egress",
   "entities": [
     {
       "entity": "qits.wohlben.eu/qits-egress-goservice/internal/store.EgressClaudeCredential",

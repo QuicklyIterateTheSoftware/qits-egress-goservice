@@ -81,10 +81,6 @@ type Config struct {
 	ShutdownDelay   time.Duration
 	ShutdownTimeout time.Duration
 	ShutdownLinger  time.Duration
-
-	// Cutover proxy to legacy Java qits-egress ("off" disables each)
-	JavaManagementOrigin string
-	JavaProxyOrigin      string
 }
 
 // Load reads configuration from the process environment.
@@ -192,9 +188,6 @@ func Load() (Config, error) {
 		}
 	}
 
-	javaMgmt := normalizeOrigin(getEnv("QITS_EGRESS_JAVA_ORIGIN", "http://"+env+"-qits-egress:8080"))
-	javaProxy := normalizeOrigin(getEnv("QITS_EGRESS_JAVA_PROXY_ORIGIN", "http://"+env+"-qits-egress:8081"))
-
 	cfg := Config{
 		Domain:          domain,
 		Environment:     env,
@@ -256,9 +249,6 @@ func Load() (Config, error) {
 		ShutdownDelay:   dur("QITS_EGRESS_SHUTDOWN_DELAY", 10*time.Second),
 		ShutdownTimeout: dur("QITS_EGRESS_SHUTDOWN_TIMEOUT", 5*time.Minute),
 		ShutdownLinger:  dur("QITS_EGRESS_SHUTDOWN_LINGER", 10*time.Second),
-
-		JavaManagementOrigin: javaMgmt,
-		JavaProxyOrigin:      javaProxy,
 	}
 
 	if len(errs) > 0 {
@@ -272,12 +262,4 @@ func getEnv(key, def string) string {
 		return v
 	}
 	return def
-}
-
-func normalizeOrigin(v string) string {
-	v = strings.TrimSpace(v)
-	if v == "" || strings.EqualFold(v, "off") || strings.EqualFold(v, "none") || strings.EqualFold(v, "false") {
-		return ""
-	}
-	return strings.TrimRight(v, "/")
 }
