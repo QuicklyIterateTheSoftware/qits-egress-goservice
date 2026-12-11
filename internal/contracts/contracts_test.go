@@ -111,7 +111,9 @@ func ownPacts(t *testing.T) []contracts.ConsumerPact {
 			OperationID: "issueToken",
 			Variant:     "(exchange commissioned token)",
 			Client:      "internal/identity.PlatformBearers.Exchange",
-			Consumes:    []string{"access_token", "expires_in"},
+			// The recording holds no Authorization; the client sends Basic.
+			RequestHeaders: map[string]string{"Authorization": "{authorization}"},
+			Consumes:       []string{"access_token", "expires_in"},
 			Call: func(ctx context.Context, base string, op contracts.Operation) error {
 				clientID, clientSecret, err := decodeBasic(op.Params["authorization"])
 				if err != nil {
@@ -135,6 +137,8 @@ func ownPacts(t *testing.T) []contracts.ConsumerPact {
 			OperationID: "issueToken",
 			Variant:     "(refused non-actor)",
 			Client:      "internal/identity.PlatformBearers.Exchange",
+			// The recording holds no Authorization; the client sends Basic.
+			RequestHeaders: map[string]string{"Authorization": "{authorization}"},
 			Call: func(ctx context.Context, base string, op contracts.Operation) error {
 				clientID, clientSecret, err := decodeBasic(op.Params["authorization"])
 				if err != nil {
@@ -289,9 +293,9 @@ func TestEveryCallHasAPact(t *testing.T) {
 	contracts.Guard(t, contracts.GuardOptions{
 		Pacts: ownPacts(t),
 		Excluded: map[string]string{
-			"internal/claude.TokenEndpoint.Refresh": "third-party Anthropic OAuth token endpoint (platform.claude.com), not a qits service",
+			"internal/claude.TokenEndpoint.Refresh":        "third-party Anthropic OAuth token endpoint (platform.claude.com), not a qits service",
 			"internal/proxy.EgressProxy.roundTripAndWrite": "egress proxy forwards caller requests to third-party targets and caller-selected platform routes, not a fixed qits service contract",
-			"trust.NewAnchors": "qits-integrations-golib/trust has no pact kit yet; GET /certificates/api/anchors is already pacted via internal/tlsleaf.FetchAnchorsJSON",
+			"trust.NewAnchors":                             "qits-integrations-golib/trust has no pact kit yet; GET /certificates/api/anchors is already pacted via internal/tlsleaf.FetchAnchorsJSON",
 		},
 	})
 }
