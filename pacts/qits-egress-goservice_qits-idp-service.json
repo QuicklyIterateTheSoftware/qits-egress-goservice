@@ -35,10 +35,33 @@
           "contentType": "application/x-www-form-urlencoded",
           "encoded": false
         },
+        "generators": {
+          "header": {
+            "Authorization": {
+              "expression": "${authorization}",
+              "type": "ProviderState"
+            }
+          }
+        },
         "headers": {
+          "Authorization": [
+            "Basic ZGV2LXFpdHMtZWdyZXNzOmRldi1xaXRzLWVncmVzcy1zZWNyZXQ="
+          ],
           "Content-Type": [
             "application/x-www-form-urlencoded"
           ]
+        },
+        "matchingRules": {
+          "header": {
+            "Authorization": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            }
+          }
         },
         "method": "POST",
         "path": "/idp/token"
@@ -125,10 +148,33 @@
           "contentType": "application/x-www-form-urlencoded",
           "encoded": false
         },
+        "generators": {
+          "header": {
+            "Authorization": {
+              "expression": "${authorization}",
+              "type": "ProviderState"
+            }
+          }
+        },
         "headers": {
+          "Authorization": [
+            "Basic dGVzdC1icm9hZDp0ZXN0LWJyb2FkLXNlY3JldA=="
+          ],
           "Content-Type": [
             "application/x-www-form-urlencoded"
           ]
+        },
+        "matchingRules": {
+          "header": {
+            "Authorization": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            }
+          }
         },
         "method": "POST",
         "path": "/idp/token"
