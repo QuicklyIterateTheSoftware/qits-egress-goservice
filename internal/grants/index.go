@@ -20,6 +20,7 @@ var (
 	platformLabelRe = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)
 	headerNameRe    = regexp.MustCompile(`^[!#$%&'*+.^_` + "`" + `|~0-9A-Za-z-]+$`)
 	cookieNameRe    = regexp.MustCompile(`^[A-Za-z0-9!#$%&'*+.^_` + "`" + `|~-]{1,64}$`)
+	basicUserRe     = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
 	secretNameRe    = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,135}$`)
 )
 
@@ -32,19 +33,20 @@ type PrincipalKey interface {
 
 // CompiledRoute is a validated, indexed egress grant route.
 type CompiledRoute struct {
-	Principal     string
-	Name          string
-	Methods       map[string]struct{}
-	Platform      string // non-empty for platform:<label> routes
-	SSL           bool
-	Host          string
-	Port          int // -1 when default port
-	BasePath      string
-	Secret        string
-	InjectHeader  string
-	InjectPrefix  string
-	Problem       string
-	TargetProblem string
+	Principal       string
+	Name            string
+	Methods         map[string]struct{}
+	Platform        string // non-empty for platform:<label> routes
+	SSL             bool
+	Host            string
+	Port            int // -1 when default port
+	BasePath        string
+	Secret          string
+	InjectHeader    string
+	InjectPrefix    string
+	InjectBasicUser string
+	Problem         string
+	TargetProblem   string
 }
 
 // IsPlatform reports whether this route targets a platform service.
@@ -133,22 +135,32 @@ func Compile(r Route, platformOrigin string, allowPlainHTTP bool) *CompiledRoute
 	parsed := parseTarget(r.Target, allowPlainHTTP)
 	problem := parsed.problem
 
-	var injectHeader, injectPrefix string
+	var injectHeader, injectPrefix, injectBasicUser string
 	inject := ""
 	if r.Inject != nil {
 		inject = strings.TrimSpace(*r.Inject)
 	}
+	const badInjectProblem = "the injection is neither bearer, basic:<username>, header:<Name> nor cookie:<name>"
 	switch {
 	case inject == "bearer":
 		injectHeader = "Authorization"
 		injectPrefix = "Bearer "
+	case strings.HasPrefix(inject, "basic:"):
+		user := strings.TrimPrefix(inject, "basic:")
+		if basicUserRe.MatchString(user) {
+			injectHeader = "Authorization"
+			injectPrefix = "Basic "
+			injectBasicUser = user
+		} else if problem == "" {
+			problem = badInjectProblem
+		}
 	case strings.HasPrefix(inject, "header:"):
 		name := strings.TrimPrefix(inject, "header:")
 		if headerNameRe.MatchString(name) {
 			injectHeader = name
 			injectPrefix = ""
 		} else if problem == "" {
-			problem = "the injection is neither bearer, header:<Name> nor cookie:<name>"
+			problem = badInjectProblem
 		}
 	case strings.HasPrefix(inject, "cookie:"):
 		name := strings.TrimPrefix(inject, "cookie:")
@@ -156,11 +168,11 @@ func Compile(r Route, platformOrigin string, allowPlainHTTP bool) *CompiledRoute
 			injectHeader = "Cookie"
 			injectPrefix = name + "="
 		} else if problem == "" {
-			problem = "the injection is neither bearer, header:<Name> nor cookie:<name>"
+			problem = badInjectProblem
 		}
 	default:
 		if problem == "" {
-			problem = "the injection is neither bearer, header:<Name> nor cookie:<name>"
+			problem = badInjectProblem
 		}
 	}
 
@@ -175,18 +187,19 @@ func Compile(r Route, platformOrigin string, allowPlainHTTP bool) *CompiledRoute
 	}
 
 	return &CompiledRoute{
-		Principal:     principal,
-		Name:          r.Name,
-		Methods:       methods,
-		SSL:           parsed.ssl,
-		Host:          parsed.host,
-		Port:          parsed.port,
-		BasePath:      parsed.basePath,
-		Secret:        secret,
-		InjectHeader:  injectHeader,
-		InjectPrefix:  injectPrefix,
-		Problem:       problem,
-		TargetProblem: parsed.problem,
+		Principal:       principal,
+		Name:            r.Name,
+		Methods:         methods,
+		SSL:             parsed.ssl,
+		Host:            parsed.host,
+		Port:            parsed.port,
+		BasePath:        parsed.basePath,
+		Secret:          secret,
+		InjectHeader:    injectHeader,
+		InjectPrefix:    injectPrefix,
+		InjectBasicUser: injectBasicUser,
+		Problem:         problem,
+		TargetProblem:   parsed.problem,
 	}
 }
 

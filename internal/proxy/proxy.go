@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -45,8 +46,8 @@ type Options struct {
 	Leaves          *tlsleaf.Manager
 	ClaudeHosts     *ClaudeHosts
 	ClaudeCreds     *claude.Credentials
-	Passthrough *Passthrough
-	Forwards    *ForwardedCallers
+	Passthrough     *Passthrough
+	Forwards        *ForwardedCallers
 
 	ProxyAddr        string
 	InterceptionAddr string
@@ -805,8 +806,14 @@ func (p *EgressProxy) serveGrantedRoute(call *callContext, route *grants.Compile
 			return
 		}
 		injectHeader = route.InjectHeader
-		injectValue = route.InjectPrefix + secretVal
-		scrubber = NewScrubber(secretVal)
+		if route.InjectBasicUser != "" {
+			encoded := base64.StdEncoding.EncodeToString([]byte(route.InjectBasicUser + ":" + secretVal))
+			injectValue = route.InjectPrefix + encoded
+			scrubber = NewScrubber(secretVal, encoded)
+		} else {
+			injectValue = route.InjectPrefix + secretVal
+			scrubber = NewScrubber(secretVal)
+		}
 		dropCookies = true
 	}
 

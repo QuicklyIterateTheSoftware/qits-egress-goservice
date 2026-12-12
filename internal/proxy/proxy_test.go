@@ -274,6 +274,224 @@ func TestGatewaySecretInjectionScrubbingAndPlatformExchange(t *testing.T) {
 	}
 }
 
+func TestBasicAuthInjectionScrubbingAndStreaming(t *testing.T) {
+	const (
+		basicUser = "x-access-token"
+		secretVal = "ghp_superSecretGitHubToken987654321"
+	)
+	expectedEncoded := base64.StdEncoding.EncodeToString([]byte(basicUser + ":" + secretVal))
+	expectedAuth := "Basic " + expectedEncoded
+
+	var sawAuth, sawCookie, sawQits, sawContentType string
+	var sawBody []byte
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sawAuth = r.Header.Get("Authorization")
+		sawCookie = r.Header.Get("Cookie")
+		sawQits = r.Header.Get("X-Qits-Caller")
+		sawContentType = r.Header.Get("Content-Type")
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		sawBody = body
+
+		w.Header().Set("Set-Cookie", "gh_sess=secret")
+		w.Header().Set("X-Leak-Raw", "raw="+secretVal)
+		w.Header().Set("X-Leak-Basic", "Authorization: Basic "+expectedEncoded)
+		w.WriteHeader(http.StatusOK)
+		_, _ = fmt.Fprintf(w, "ok len=%d raw=%s b64=%s", len(body), secretVal, expectedEncoded)
+	})
+
+	plainUpstream := httptest.NewServer(handler)
+	defer plainUpstream.Close()
+
+	tlsUpstream := httptest.NewTLSServer(handler)
+	defer tlsUpstream.Close()
+	_, tlsPort, err := net.SplitHostPort(tlsUpstream.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	env := testkit.Start(t, testkit.Options{
+		Secrets:        map[string]string{"GITHUB_TOKEN": secretVal},
+		AllowPlainHTTP: true,
+		UpstreamTLS:    &tls.Config{InsecureSkipVerify: true},
+	})
+	env.Grants.Adopt(grants.GrantTable{
+		Version: 1,
+		Routes: []grants.Route{
+			{
+				Principal: strPtr("project:p1"),
+				Name:      "github-git",
+				Target:    plainUpstream.URL + "/org/repo.git",
+				Secret:    strPtr("GITHUB_TOKEN"),
+				Inject:    strPtr("basic:" + basicUser),
+				Methods:   []string{"GET", "POST"},
+			},
+			{
+				Principal: strPtr("project:p1"),
+				Name:      "github-tls",
+				Target:    "https://localhost:" + tlsPort + "/org/repo.git",
+				Secret:    strPtr("GITHUB_TOKEN"),
+				Inject:    strPtr("basic:" + basicUser),
+				Methods:   []string{"CONNECT", "GET", "POST"},
+			},
+		},
+	})
+
+	projTok := env.Idp.Mint(t, []string{"qits:agent"}, map[string]any{"sub": "ws-1", "project": "p1"})
+	proxyBase := fmt.Sprintf("http://127.0.0.1:%d", env.Proxy.ProxyPort())
+
+	assertScrubbed := func(label string, hdr http.Header, body string) {
+		t.Helper()
+		if hdr.Get("Set-Cookie") != "" {
+			t.Fatalf("%s: expected Set-Cookie dropped, got %q", label, hdr.Get("Set-Cookie"))
+		}
+		for _, hName := range []string{"X-Leak-Raw", "X-Leak-Basic"} {
+			v := hdr.Get(hName)
+			if strings.Contains(v, secretVal) || strings.Contains(v, expectedEncoded) || !strings.Contains(v, "[redacted]") {
+				t.Fatalf("%s: header %s not properly scrubbed: %q", label, hName, v)
+			}
+		}
+		if strings.Contains(body, secretVal) || strings.Contains(body, expectedEncoded) {
+			t.Fatalf("%s: body leaked secret or basic credential: %q", label, body)
+		}
+		if strings.Count(body, "[redacted]") < 2 {
+			t.Fatalf("%s: expected both raw and basic credentials redacted in body: %q", label, body)
+		}
+	}
+
+	// 1. Gateway GET: injects Basic auth, strips caller Authorization/Cookie/X-Qits-*, scrubs raw & base64
+	req, _ := http.NewRequest(http.MethodGet, proxyBase+"/github-git/info/refs?service=git-upload-pack", nil)
+	req.Header.Set("Authorization", "Bearer "+projTok)
+	req.Header.Set("Cookie", "caller=bad")
+	req.Header.Set("X-Qits-Caller", "spoofed")
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("gateway GET: expected 200, got %d %s", res.StatusCode, string(raw))
+	}
+	if sawAuth != expectedAuth || sawCookie != "" || sawQits != "" {
+		t.Fatalf("gateway GET outbound header violation: auth=%q (want %q) cookie=%q x-qits=%q",
+			sawAuth, expectedAuth, sawCookie, sawQits)
+	}
+	assertScrubbed("gateway GET", res.Header, string(raw))
+
+	// 2. Streaming chunked POST (simulating git-receive-pack) via gateway form
+	pr, pw := io.Pipe()
+	var wantStream strings.Builder
+	for i := 0; i < 64; i++ {
+		fmt.Fprintf(&wantStream, "0032pack-chunk-%03d-payload-for-git-receive-pack\n", i)
+	}
+	payload := wantStream.String()
+	go func() {
+		defer pw.Close()
+		const chunkSize = 128
+		for off := 0; off < len(payload); off += chunkSize {
+			end := off + chunkSize
+			if end > len(payload) {
+				end = len(payload)
+			}
+			if _, err := pw.Write([]byte(payload[off:end])); err != nil {
+				return
+			}
+		}
+	}()
+	postReq, _ := http.NewRequest(http.MethodPost, proxyBase+"/github-git/git-receive-pack", pr)
+	postReq.ContentLength = -1 // force chunked streaming
+	postReq.Header.Set("Authorization", "Bearer "+projTok)
+	postReq.Header.Set("Content-Type", "application/x-git-receive-pack-request")
+	postRes, err := http.DefaultClient.Do(postReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	postBody, _ := io.ReadAll(postRes.Body)
+	postRes.Body.Close()
+	if postRes.StatusCode != http.StatusOK {
+		t.Fatalf("streaming POST: expected 200, got %d %s", postRes.StatusCode, string(postBody))
+	}
+	if sawAuth != expectedAuth {
+		t.Fatalf("streaming POST: expected auth %q, got %q", expectedAuth, sawAuth)
+	}
+	if sawContentType != "application/x-git-receive-pack-request" {
+		t.Fatalf("streaming POST: expected git content-type, got %q", sawContentType)
+	}
+	if string(sawBody) != payload {
+		t.Fatalf("streaming POST: body mismatch: got %d bytes, want %d bytes", len(sawBody), len(payload))
+	}
+	if !strings.HasPrefix(string(postBody), fmt.Sprintf("ok len=%d ", len(payload))) {
+		t.Fatalf("streaming POST: unexpected response body: %q", string(postBody))
+	}
+	assertScrubbed("streaming POST", postRes.Header, string(postBody))
+
+	// 3. Absolute-form request with inject: basic:x-access-token
+	proxyURL, _ := url.Parse(proxyBase)
+	proxyClient := &http.Client{
+		Transport: &http.Transport{
+			Proxy: http.ProxyURL(proxyURL),
+		},
+	}
+	absReq, _ := http.NewRequest(http.MethodGet, plainUpstream.URL+"/org/repo.git/info/refs", nil)
+	absReq.Header.Set("Proxy-Authorization", "Bearer "+projTok)
+	absReq.Header.Set("Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte("caller:should-be-stripped")))
+	absRes, err := proxyClient.Do(absReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	absBody, _ := io.ReadAll(absRes.Body)
+	absRes.Body.Close()
+	if absRes.StatusCode != http.StatusOK {
+		t.Fatalf("absolute-form GET: expected 200, got %d %s", absRes.StatusCode, string(absBody))
+	}
+	if sawAuth != expectedAuth {
+		t.Fatalf("absolute-form GET: expected auth %q, got %q", expectedAuth, sawAuth)
+	}
+	assertScrubbed("absolute-form GET", absRes.Header, string(absBody))
+
+	// 4. Intercepted HTTPS CONNECT tunnel with inject: basic:x-access-token
+	proxyAddr := fmt.Sprintf("127.0.0.1:%d", env.Proxy.ProxyPort())
+	conn, err := net.DialTimeout("tcp", proxyAddr, 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	fmt.Fprintf(conn, "CONNECT localhost:%s HTTP/1.1\r\nHost: localhost:%s\r\nProxy-Authorization: Bearer %s\r\n\r\n",
+		tlsPort, tlsPort, projTok)
+	cResp, err := http.ReadResponse(bufio.NewReader(conn), &http.Request{Method: http.MethodConnect})
+	if err != nil || cResp.StatusCode != http.StatusOK {
+		t.Fatalf("CONNECT basic route failed: err=%v resp=%+v", err, cResp)
+	}
+	tlsConn := tls.Client(conn, &tls.Config{
+		ServerName: "localhost",
+		RootCAs:    env.CA.Pool,
+		NextProtos: []string{"http/1.1"},
+	})
+	if err := tlsConn.Handshake(); err != nil {
+		t.Fatalf("TLS handshake on intercepted basic route failed: %v", err)
+	}
+	defer tlsConn.Close()
+	fmt.Fprintf(tlsConn, "GET /org/repo.git/info/refs?service=git-upload-pack HTTP/1.1\r\nHost: localhost:%s\r\nAuthorization: Basic %s\r\n\r\n",
+		tlsPort, base64.StdEncoding.EncodeToString([]byte("caller:strip-me")))
+	tResp, err := http.ReadResponse(bufio.NewReader(tlsConn), &http.Request{Method: http.MethodGet})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tBody, _ := io.ReadAll(tResp.Body)
+	tResp.Body.Close()
+	if tResp.StatusCode != http.StatusOK {
+		t.Fatalf("CONNECT GET: expected 200, got %d %s", tResp.StatusCode, string(tBody))
+	}
+	if sawAuth != expectedAuth {
+		t.Fatalf("CONNECT GET: expected auth %q, got %q", expectedAuth, sawAuth)
+	}
+	assertScrubbed("CONNECT GET", tResp.Header, string(tBody))
+}
+
 func TestClaudeInterceptionPlaceholderRefreshAndScrubbing(t *testing.T) {
 	heldAccess := "claude-real-access-xyz987"
 	heldRefresh := "claude-real-refresh-abc654"

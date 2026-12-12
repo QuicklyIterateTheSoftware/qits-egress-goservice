@@ -10,6 +10,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/base64"
@@ -308,14 +309,15 @@ func Database(t testing.TB) *db.Pool {
 
 // Options customises Start.
 type Options struct {
-	Secrets          map[string]string
-	PlatformOrigin   string
+	Secrets        map[string]string
+	PlatformOrigin string
 	AllowPlainHTTP bool
 	ClaudeTokenURL string
 	PassthroughNet proxy.PassthroughNetwork
-	ClaudeDialer     proxy.ClaudeDialer
-	WorkloadTLS      proxy.WorkloadCertProvider
-	Now              func() time.Time
+	UpstreamTLS    *tls.Config
+	ClaudeDialer   proxy.ClaudeDialer
+	WorkloadTLS    proxy.WorkloadCertProvider
+	Now            func() time.Time
 }
 
 // Env is a running in-process test instance of qits-egress-goservice.
@@ -430,6 +432,7 @@ func Start(t testing.TB, opts Options) *Env {
 		TLSProxyAddr:     "127.0.0.1:0",
 		TLSProxyCheck:    50 * time.Millisecond,
 		WorkloadTLS:      opts.WorkloadTLS,
+		UpstreamTLS:      opts.UpstreamTLS,
 		ClaudeDialer:     opts.ClaudeDialer,
 		AuditLogger:      log,
 		Log:              log,
@@ -453,15 +456,15 @@ func Start(t testing.TB, opts Options) *Env {
 	probes.AddReadiness("database", pool.Ping)
 
 	h := api.Handler{
-		Repo:         repo,
-		Grants:       grantIdx,
+		Repo:        repo,
+		Grants:      grantIdx,
 		ClaudeCreds: claudeCreds,
 		ForwardDoor: forwardDoor,
 		Validator:   validator,
-		Probes:       &probes,
-		Publisher:    "dev-qits-deployments",
-		Environment:  "dev",
-		Log:          log,
+		Probes:      &probes,
+		Publisher:   "dev-qits-deployments",
+		Environment: "dev",
+		Log:         log,
 	}
 	wrapped := ingress.Wrap(api.New(h), ingress.Options{
 		Gate:   normalizer,

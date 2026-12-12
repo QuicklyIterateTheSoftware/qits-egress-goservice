@@ -1,6 +1,7 @@
 package grants
 
 import (
+	"strings"
 	"testing"
 )
 
@@ -87,6 +88,60 @@ func TestCompileExternalAndPlatformRoutes(t *testing.T) {
 	}, "https://{label}.qits.example.test", false)
 	if badLabel.Problem == "" {
 		t.Fatal("expected invalid platform label problem")
+	}
+}
+
+func TestCompileBasicAuthInjection(t *testing.T) {
+	validCases := []string{
+		"basic:x-access-token",
+		"basic:git_bot.1",
+		"basic:A",
+		"basic:" + strings.Repeat("a", 64),
+	}
+	for _, inj := range validCases {
+		user := strings.TrimPrefix(inj, "basic:")
+		r := Compile(Route{
+			Principal: strPtr("project:p1"),
+			Name:      "github-git",
+			Target:    "https://github.com/org/repo.git",
+			Secret:    strPtr("GITHUB_TOKEN"),
+			Inject:    strPtr(inj),
+			Methods:   []string{"GET", "POST"},
+		}, "https://{label}.qits.example.test", false)
+		if r.Problem != "" {
+			t.Fatalf("expected valid basic inject %q, got problem %q", inj, r.Problem)
+		}
+		if r.InjectHeader != "Authorization" || r.InjectPrefix != "Basic " || r.InjectBasicUser != user {
+			t.Fatalf("unexpected basic route for %q: header=%q prefix=%q user=%q",
+				inj, r.InjectHeader, r.InjectPrefix, r.InjectBasicUser)
+		}
+	}
+
+	const wantProblem = "the injection is neither bearer, basic:<username>, header:<Name> nor cookie:<name>"
+	invalidCases := []string{
+		"basic:",
+		"basic",
+		"basic:user:pass",
+		"basic:bad user",
+		"basic:user\tname",
+		"basic:user/name",
+		"basic:" + strings.Repeat("a", 65),
+	}
+	for _, inj := range invalidCases {
+		r := Compile(Route{
+			Principal: strPtr("project:p1"),
+			Name:      "github-git",
+			Target:    "https://github.com/org/repo.git",
+			Secret:    strPtr("GITHUB_TOKEN"),
+			Inject:    strPtr(inj),
+			Methods:   []string{"GET"},
+		}, "https://{label}.qits.example.test", false)
+		if r.Problem != wantProblem {
+			t.Fatalf("for invalid inject %q: expected problem %q, got %q", inj, wantProblem, r.Problem)
+		}
+		if r.InjectBasicUser != "" {
+			t.Fatalf("for invalid inject %q: expected empty InjectBasicUser, got %q", inj, r.InjectBasicUser)
+		}
 	}
 }
 
