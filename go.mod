@@ -8,7 +8,7 @@ require (
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/pact-foundation/pact-go/v2 v2.9.1
 	qits.wohlben.eu/qits-certificates-golden-masters v0.20261210.35900
-	qits.wohlben.eu/qits-idp-golden-masters v0.20261209.123506
+	qits.wohlben.eu/qits-idp-golden-masters v0.20261211.195701
 	qits.wohlben.eu/qits-integrations-golib v0.20261211.13127
 )
 
