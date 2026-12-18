@@ -127,8 +127,8 @@ gopkg.in/check.v1 v1.0.0-20201130134442-10cb98267c6c/go.mod h1:JHkPIbrfpd72SG/EV
 gopkg.in/yaml.v3 v3.0.0-20200313102051-9f266ea9e77c/go.mod h1:K4uyk7z7BCEPqu6E+C64Yfv1cQ7kz7rIZviUmN+EgEM=
 gopkg.in/yaml.v3 v3.0.1 h1:fxVm/GzAzEWqLHuvctI91KS9hhNmmWOoWu0XTYJS7CA=
 gopkg.in/yaml.v3 v3.0.1/go.mod h1:K4uyk7z7BCEPqu6E+C64Yfv1cQ7kz7rIZviUmN+EgEM=
-qits.wohlben.eu/qits-certificates-golden-masters v0.20261212.94930 h1:s00FY2xrUrW4YT6uK38sGJuq0jQP/5siMF57RFzsCO0=
-qits.wohlben.eu/qits-certificates-golden-masters v0.20261212.94930/go.mod h1:V/Z7eXkfc4sVznSSRCocEla7gf+FGaWOh5FYpZ4brI8=
+qits.wohlben.eu/qits-certificates-golden-masters v0.20261218.144305 h1:s1q0B19XhqPCOEvihlnTkHzYM9tsS7k1uFiKn8PjioM=
+qits.wohlben.eu/qits-certificates-golden-masters v0.20261218.144305/go.mod h1:V/Z7eXkfc4sVznSSRCocEla7gf+FGaWOh5FYpZ4brI8=
 qits.wohlben.eu/qits-idp-golden-masters v0.20261215.110042 h1:x1xaoHR1kO4FSI5a2Fmxuc3+AB+2ZWzSrHk/ryYNMJs=
 qits.wohlben.eu/qits-idp-golden-masters v0.20261215.110042/go.mod h1:qcA0QBc/06Jogi7nphbvbiFzSCgJVPaRVzpjBmrzKB8=
 qits.wohlben.eu/qits-integrations-golib v0.20261217.223352 h1:VT2KPTQkXec8RvLkALvQtZ7btuZqDkBm4UBTgaCmYxw=
