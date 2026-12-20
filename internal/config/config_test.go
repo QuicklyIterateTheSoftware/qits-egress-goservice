@@ -24,7 +24,7 @@ func TestLoadDefaultsAndOverrides(t *testing.T) {
 	if cfg.InterceptionAddr != "127.0.0.1:8443" {
 		t.Fatalf("expected loopback interception addr, got %q", cfg.InterceptionAddr)
 	}
-	if cfg.GrantTablePublisher != "dev-qits-deployments" {
+	if cfg.GrantTablePublisher != "dev-qits-deployments-goservice" {
 		t.Fatalf("unexpected publisher: %q", cfg.GrantTablePublisher)
 	}
 	if cfg.ShutdownDelay != 10*time.Second || cfg.ShutdownTimeout != 5*time.Minute || cfg.ShutdownLinger != 10*time.Second {

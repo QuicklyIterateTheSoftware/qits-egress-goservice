@@ -217,7 +217,7 @@ func Load() (Config, error) {
 		JWKSRefreshCooldown: dur("QITS_EGRESS_IDP_JWKS_REFRESH_COOLDOWN", 10*time.Second),
 		ClockSkew:           dur("QITS_EGRESS_IDP_CLOCK_SKEW", 30*time.Second),
 
-		GrantTablePublisher: getEnv("QITS_EGRESS_GRANT_TABLE_PUBLISHER", env+"-qits-deployments"),
+		GrantTablePublisher: getEnv("QITS_EGRESS_GRANT_TABLE_PUBLISHER", env+"-qits-deployments-goservice"),
 		GrantsRefresh:       dur("QITS_EGRESS_GRANTS_REFRESH", 5*time.Second),
 		PlatformOrigin:      getEnv("QITS_EGRESS_PLATFORM_ORIGIN", "https://{label}.qits."+domain),
 		AllowPlainHTTP:      boolEnv("QITS_EGRESS_ALLOW_PLAIN_HTTP", false),
