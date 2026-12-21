@@ -111,6 +111,7 @@ func (d *ForwardDoor) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
+	// A close on either side closes the other (as in the Java ForwardDoor.splice).
 	// Bidirectional splice: WS frames -> outbound TCP, outbound TCP -> WS binary frames.
 	// Synchronous Read/Write in two goroutines naturally applies TCP/WebSocket backpressure
 	// with a fixed 32 KiB buffer per direction (bounded memory even under TLS).
@@ -124,13 +125,9 @@ func (d *ForwardDoor) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	go func() {
 		defer wg.Done()
 		defer cancel()
-		defer func() {
-			if tc, ok := outbound.(*net.TCPConn); ok {
-				_ = tc.CloseWrite()
-			} else {
-				_ = outbound.Close()
-			}
-		}()
+		// The client side ended: close the loopback socket fully so the other
+		// goroutine's blocked Read returns and the forward settles promptly.
+		defer func() { _ = outbound.Close() }()
 		buf := make([]byte, 32*1024)
 		for {
 			_, reader, err := ws.Reader(ctx)

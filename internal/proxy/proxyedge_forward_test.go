@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -260,14 +261,17 @@ func TestEdgeForwardDoorABearerOpensTheUpgrade(t *testing.T) {
 				t.Fatalf("forward attribution wrong (nil=%v)", fwd == nil)
 			}
 
-			// The caller hangs up: the door half-closes the loopback socket, and the listener
-			// (here: the test) closes its side on that EOF, as 8081 does.
+			// The caller hangs up while the listener stays silent and open: the door closes
+			// the loopback socket fully (a close on either side closes the other), so the
+			// listener's Read ends and the forward settles without the listener closing first.
 			_ = client.Close()
 			_ = upstream.SetReadDeadline(time.Now().Add(5 * time.Second))
 			if _, err := io.Copy(io.Discard, upstream); err != nil {
-				t.Fatalf("the loopback socket should see EOF: %v", err)
+				var ne net.Error
+				if errors.As(err, &ne) && ne.Timeout() {
+					t.Fatalf("the loopback socket was not closed after the caller left: %v", err)
+				}
 			}
-			_ = upstream.Close()
 			line := audit.await(t)
 			if !strings.HasPrefix(line, "egress decision=ALLOW principal=project:qits route=- method=GET") ||
 				!strings.Contains(line, " status=101 ") || !strings.HasSuffix(line, " reason=forward via=forward") {
