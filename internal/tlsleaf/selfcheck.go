@@ -236,6 +236,13 @@ func (s *SelfCheck) Run(ctx context.Context) {
 			default:
 			}
 		})
+		// A table adopted before this subscription is never announced: check it now.
+		if s.opts.Grants.Current() != nil {
+			select {
+			case trigger <- struct{}{}:
+			default:
+			}
+		}
 	}
 	ticker := time.NewTicker(s.opts.AnchorsInterval)
 	defer ticker.Stop()
