@@ -395,6 +395,14 @@ func (p *EgressProxy) handle(w http.ResponseWriter, r *http.Request, isTLS bool)
 		return
 	}
 
+	// The gateway's route names the audit line before the caller is known, so a refused
+	// credential is still audited against the route it asked for (as Java's EgressProxy does).
+	if form == FormGateway {
+		if routeName, _, ok := ParseGateway(r.URL.EscapedPath()); ok {
+			audit.Route(routeName)
+		}
+	}
+
 	var fwd *Forward
 	if !isTLS && p.opts.Forwards != nil {
 		fwd = p.opts.Forwards.Of(r.RemoteAddr)
@@ -548,6 +556,15 @@ func (p *EgressProxy) handleIntercepted(w http.ResponseWriter, r *http.Request) 
 }
 
 func (p *EgressProxy) handleGateway(call *callContext) {
+	// Without a grant table every call is refused, whatever its path (Java's EgressProxy.route).
+	table := p.currentTable()
+	if table == nil {
+		call.audit.Deny("no-table")
+		drainAndWriteJSON(call.w, call.r, http.StatusServiceUnavailable, map[string]any{"error": "no grant table yet"})
+		call.exchange.Settle(http.StatusServiceUnavailable)
+		return
+	}
+
 	routeName, rest, ok := ParseGateway(call.r.URL.EscapedPath())
 	if !ok {
 		call.audit.Deny("no-route")
@@ -557,21 +574,12 @@ func (p *EgressProxy) handleGateway(call *callContext) {
 		call.exchange.Settle(http.StatusNotFound)
 		return
 	}
-	call.audit.Route(routeName)
 	if !SafePath(rest) {
 		call.audit.Deny("bad-path")
 		drainAndWriteJSON(call.w, call.r, http.StatusBadRequest, map[string]any{
 			"error": "a path with dot segments is refused",
 		})
 		call.exchange.Settle(http.StatusBadRequest)
-		return
-	}
-
-	table := p.currentTable()
-	if table == nil {
-		call.audit.Deny("no-table")
-		drainAndWriteJSON(call.w, call.r, http.StatusServiceUnavailable, map[string]any{"error": "no grant table yet"})
-		call.exchange.Settle(http.StatusServiceUnavailable)
 		return
 	}
 

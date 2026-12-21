@@ -41,15 +41,15 @@ const (
 
 // Handler holds dependencies for the management HTTP API.
 type Handler struct {
-	Repo         *store.Repository
-	Grants       *grants.Index
+	Repo        *store.Repository
+	Grants      *grants.Index
 	ClaudeCreds *claude.Credentials
 	ForwardDoor http.Handler
 	Validator   *auth.Validator
-	Probes       *health.Registry
-	Publisher    string // expected sub of qits-deployments client, e.g. "dev-qits-deployments"
-	Environment  string
-	Log          *slog.Logger
+	Probes      *health.Registry
+	Publisher   string // expected sub of qits-deployments client, e.g. "dev-qits-deployments"
+	Environment string
+	Log         *slog.Logger
 }
 
 // New builds the complete management HTTP handler wrapped in httpx.Middleware.
@@ -219,6 +219,11 @@ type claudeCredentialStatusWire struct {
 }
 
 func (h Handler) putClaudeCredential(w http.ResponseWriter, r *http.Request) {
+	// auth.Validator.Middleware always admits qits:system; only the runner writes the login.
+	if c := auth.ClaimsFrom(r.Context()); c != nil && !c.HasRole(RoleTargetRunner) {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "only the target runner writes the claude credential"})
+		return
+	}
 	mode := r.URL.Query().Get("mode")
 	if mode != "adopt" && mode != "replace" {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "mode is adopt or replace"})
