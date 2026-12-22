@@ -59,9 +59,10 @@ func New(h Handler) http.Handler {
 	return httpx.Middleware(mux)
 }
 
-// Register mounts all management routes including health, openapi, and forward door.
-func (h Handler) Register(mux *http.ServeMux) {
-	h.RegisterDocumented(mux)
+// Register mounts every management route: the API, the forward door, health
+// and the OpenAPI document. contracts.CheckOpenAPI holds docs/openapi.yml to them.
+func (h Handler) Register(mux RouteMux) {
+	h.registerREST(mux)
 	if h.ForwardDoor != nil {
 		mux.Handle("GET /egress/api/forward", h.ForwardDoor)
 	}
@@ -76,9 +77,8 @@ func (h Handler) Register(mux *http.ServeMux) {
 	mux.Handle("/egress/q/", http.StripPrefix("/egress", q))
 }
 
-// RegisterDocumented mounts only the REST routes documented in docs/openapi.yml
-// (used by contracts.CheckOpenAPI).
-func (h Handler) RegisterDocumented(mux RouteMux) {
+// registerREST mounts the REST routes.
+func (h Handler) registerREST(mux RouteMux) {
 	mw := h.requireRoles
 	mux.Handle("PUT /egress/api/grant-table", mw(RoleSystem)(http.HandlerFunc(h.putGrantTable)))
 	mux.Handle("GET /egress/api/grant-table", mw(RoleSystem, RoleAdmin, RoleAdminAgent, RoleDeskAdmin, RoleAgent)(http.HandlerFunc(h.getGrantTable)))
