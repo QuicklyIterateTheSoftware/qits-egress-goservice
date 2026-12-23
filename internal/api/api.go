@@ -6,7 +6,6 @@
 package api
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -66,9 +65,9 @@ func New(h Handler) http.Handler {
 // Register mounts every management route: the API, the forward door, health
 // and the OpenAPI document. contracts.CheckOpenAPI holds docs/openapi.yml to them.
 func (h Handler) Register(mux RouteMux) {
-	apigen.RegisterGrantTableResource(mux, h, h.gate, h.failed)
-	apigen.RegisterClaudeCredentialResource(mux, h, h.gate, h.failed)
-	apigen.RegisterForwardResource(mux, h, h.gate, h.failed)
+	apigen.RegisterGrantTableResource(mux, h, h.gate, h.failed, wire)
+	apigen.RegisterClaudeCredentialResource(mux, h, h.gate, h.failed, wire)
+	apigen.RegisterForwardResource(mux, h, h.gate, h.failed, wire)
 	q := http.NewServeMux()
 	if h.Probes != nil {
 		h.Probes.Register(q)
@@ -79,6 +78,9 @@ func (h Handler) Register(mux RouteMux) {
 	})
 	mux.Handle("/egress/q/", http.StripPrefix("/egress", q))
 }
+
+// wire is how callers know this service: an answer ends with its JSON.
+var wire = apicall.Options{NoNewline: true}
 
 // roles are who may call an operation. The forward door asks the identity itself: it takes every
 // caller the proxy knows.
@@ -93,19 +95,7 @@ func (h Handler) gate(op apicall.Operation, next http.Handler) http.Handler {
 	if op == apigen.OpOpenForward {
 		return next
 	}
-	return apicall.Roles(h.requireRoles, roles)(op, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		next.ServeHTTP(withoutNewline{w}, r)
-	}))
-}
-
-// withoutNewline writes an answer as this service always has: apicall ends it with a newline.
-type withoutNewline struct{ http.ResponseWriter }
-
-func (w withoutNewline) Write(p []byte) (int, error) {
-	if n, err := w.ResponseWriter.Write(bytes.TrimSuffix(p, []byte("\n"))); err != nil {
-		return n, err
-	}
-	return len(p), nil
+	return apicall.Roles(h.requireRoles, roles)(op, next)
 }
 
 // failure is an error whose 500 says text; the log says message.

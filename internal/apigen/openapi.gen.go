@@ -340,15 +340,16 @@ type ClaudeCredentialResourceEndpoints interface {
 }
 
 // RegisterClaudeCredentialResource registers them on mux, each behind gate. fail is the body of a 500.
-func RegisterClaudeCredentialResource(mux apicall.Mux, h ClaudeCredentialResourceEndpoints, gate apicall.Gate, fail apicall.Failure) {
+// options, one at most, say how calls are read and answers written.
+func RegisterClaudeCredentialResource(mux apicall.Mux, h ClaudeCredentialResourceEndpoints, gate apicall.Gate, fail apicall.Failure, options ...apicall.Options) {
 	mux.Handle(OpPutClaudeCredential.Pattern, gate(OpPutClaudeCredential, apicall.Handler(fail, func(ctx context.Context, c apicall.Call) (apicall.Answer, error) {
 		a, err := h.PutClaudeCredential(ctx, PutClaudeCredentialCall{c})
 		return a.isPutClaudeCredentialAnswer, err
-	})))
+	}, options...)))
 	mux.Handle(OpGetClaudeCredential.Pattern, gate(OpGetClaudeCredential, apicall.Handler(fail, func(ctx context.Context, c apicall.Call) (apicall.Answer, error) {
 		a, err := h.GetClaudeCredential(ctx, GetClaudeCredentialCall{c})
 		return a.isGetClaudeCredentialAnswer, err
-	})))
+	}, options...)))
 }
 
 // GrantTableResourceEndpoints are the operations of the tag Grant Table Resource.
@@ -362,15 +363,16 @@ type GrantTableResourceEndpoints interface {
 }
 
 // RegisterGrantTableResource registers them on mux, each behind gate. fail is the body of a 500.
-func RegisterGrantTableResource(mux apicall.Mux, h GrantTableResourceEndpoints, gate apicall.Gate, fail apicall.Failure) {
+// options, one at most, say how calls are read and answers written.
+func RegisterGrantTableResource(mux apicall.Mux, h GrantTableResourceEndpoints, gate apicall.Gate, fail apicall.Failure, options ...apicall.Options) {
 	mux.Handle(OpPutGrantTable.Pattern, gate(OpPutGrantTable, apicall.Handler(fail, func(ctx context.Context, c apicall.Call) (apicall.Answer, error) {
 		a, err := h.PutGrantTable(ctx, PutGrantTableCall{c})
 		return a.isPutGrantTableAnswer, err
-	})))
+	}, options...)))
 	mux.Handle(OpGetGrantTable.Pattern, gate(OpGetGrantTable, apicall.Handler(fail, func(ctx context.Context, c apicall.Call) (apicall.Answer, error) {
 		a, err := h.GetGrantTable(ctx, GetGrantTableCall{c})
 		return a.isGetGrantTableAnswer, err
-	})))
+	}, options...)))
 }
 
 // ForwardResourceEndpoints are the operations of the tag Forward Resource.
@@ -382,6 +384,7 @@ type ForwardResourceEndpoints interface {
 }
 
 // RegisterForwardResource registers them on mux, each behind gate. fail is the body of a 500.
-func RegisterForwardResource(mux apicall.Mux, h ForwardResourceEndpoints, gate apicall.Gate, fail apicall.Failure) {
+// options, one at most, say how calls are read and answers written.
+func RegisterForwardResource(mux apicall.Mux, h ForwardResourceEndpoints, gate apicall.Gate, fail apicall.Failure, options ...apicall.Options) {
 	mux.Handle(OpOpenForward.Pattern, gate(OpOpenForward, http.HandlerFunc(h.OpenForward)))
 }
