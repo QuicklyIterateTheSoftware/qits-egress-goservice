@@ -135,7 +135,7 @@ func (h Handler) putGrantTable(w http.ResponseWriter, r *http.Request) {
 	}
 	stored, err := h.Repo.StoreGrantTable(r.Context(), table.Version, canonical, h.publisherPrincipal())
 	if err != nil {
-		h.logger().Error("failed to store grant table", "error", err)
+		h.logFailure(r, "failed to store grant table", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "could not store grant table"})
 		return
 	}
@@ -171,7 +171,7 @@ func (h Handler) getGrantTable(w http.ResponseWriter, r *http.Request) {
 	}
 	held, err := h.Repo.HeldGrantTable(r.Context())
 	if err != nil {
-		h.logger().Error("failed to read grant table", "error", err)
+		h.logFailure(r, "failed to read grant table", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "could not read grant table"})
 		return
 	}
@@ -267,7 +267,7 @@ func (h Handler) putClaudeCredential(w http.ResponseWriter, r *http.Request) {
 	if mode == "adopt" {
 		existing, err := h.Repo.HeldClaudeCredential(r.Context())
 		if err != nil {
-			h.logger().Error("failed to check held claude credential", "error", err)
+			h.logFailure(r, "failed to check held claude credential", err)
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "could not check claude credential"})
 			return
 		}
@@ -339,14 +339,14 @@ func (h Handler) putClaudeCredential(w http.ResponseWriter, r *http.Request) {
 
 	if overUnusable || mode == "replace" {
 		if err := h.Repo.ReplaceClaudeCredential(r.Context(), toStore); err != nil {
-			h.logger().Error("failed to store claude credential", "error", err)
+			h.logFailure(r, "failed to store claude credential", err)
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "could not store claude credential"})
 			return
 		}
 	} else {
 		adopted, err := h.Repo.AdoptClaudeCredential(r.Context(), toStore)
 		if err != nil {
-			h.logger().Error("failed to adopt claude credential", "error", err)
+			h.logFailure(r, "failed to adopt claude credential", err)
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "could not store claude credential"})
 			return
 		}
@@ -362,10 +362,20 @@ func (h Handler) putClaudeCredential(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// logFailure logs err, why r failed: at debug when r's own caller went away
+// and err is that cancellation, else at error (qits-4800).
+func (h Handler) logFailure(r *http.Request, msg string, err error) {
+	level := slog.LevelError
+	if httpx.CallerGone(r, err) {
+		level = slog.LevelDebug
+	}
+	h.logger().Log(r.Context(), level, msg, "error", err)
+}
+
 func (h Handler) getClaudeCredential(w http.ResponseWriter, r *http.Request) {
 	held, err := h.Repo.HeldClaudeCredential(r.Context())
 	if err != nil {
-		h.logger().Error("failed to read claude credential", "error", err)
+		h.logFailure(r, "failed to read claude credential", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "could not read claude credential"})
 		return
 	}
