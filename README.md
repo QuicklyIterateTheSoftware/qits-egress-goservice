@@ -20,3 +20,10 @@ sqlc diff && sqlc vet
 go vet ./...
 go test -race ./...
 ```
+
+## Golden masters
+
+`golden-masters/` holds this service's recorded answers, one directory per provider state. A release
+publishes them as a Maven, an npm and a Go package (`.config/qits/release.yml`), and the consumers'
+pact tests read them there. A version stays available only while its release tag does: a new platform
+packs the Go module from that tag.
