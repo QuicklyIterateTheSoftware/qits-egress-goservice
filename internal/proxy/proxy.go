@@ -69,6 +69,7 @@ type EgressProxy struct {
 	opts         Options
 	interception *Interception
 	inFlight     *InFlight
+	replayBudget atomic.Int64
 
 	ordinary      *http.Transport
 	ordinaryFresh *http.Transport
@@ -868,7 +869,7 @@ func (p *EgressProxy) serveGrantedRoute(call *callContext, route *grants.Compile
 	if rawQuery != "" {
 		targetURL += "?" + rawQuery
 	}
-	p.roundTripAndWrite(call, targetURL, route.Authority(), outHeaders, call.r.Body, call.r.ContentLength, scrubber, dropCookies, nil)
+	p.roundTripAndWrite(call, targetURL, route.Authority(), outHeaders, call.r.Body, call.r.ContentLength, scrubber, dropCookies, nil, nil)
 }
 
 func (p *EgressProxy) serveClaude(call *callContext, target *AbsoluteTarget) {
@@ -978,6 +979,11 @@ func (p *EgressProxy) serveClaude(call *callContext, target *AbsoluteTarget) {
 		cl = int64(len(preReadBody))
 	}
 
+	var retry *claudeRetry
+	if injectedAccess != "" {
+		retry, body = p.newClaudeRetry(call.r.Method, held, outHeaders, body, cl)
+	}
+
 	var customTransport *http.Transport
 	if p.opts.ClaudeDialer != nil {
 		customTransport = &http.Transport{
@@ -1001,7 +1007,7 @@ func (p *EgressProxy) serveClaude(call *callContext, target *AbsoluteTarget) {
 	if target.Query != "" {
 		targetURL += "?" + target.Query
 	}
-	p.roundTripAndWrite(call, targetURL, target.Host, outHeaders, body, cl, scrubber, dropCookies, customTransport)
+	p.roundTripAndWrite(call, targetURL, target.Host, outHeaders, body, cl, scrubber, dropCookies, customTransport, retry)
 }
 
 func (p *EgressProxy) servePassthroughHTTP(call *callContext, target *AbsoluteTarget) {
@@ -1043,7 +1049,7 @@ func (p *EgressProxy) servePassthroughHTTP(call *callContext, target *AbsoluteTa
 	if target.Query != "" {
 		targetURL += "?" + target.Query
 	}
-	p.roundTripAndWrite(call, targetURL, hostHeader, outHeaders, call.r.Body, call.r.ContentLength, nil, false, directTransport)
+	p.roundTripAndWrite(call, targetURL, hostHeader, outHeaders, call.r.Body, call.r.ContentLength, nil, false, directTransport, nil)
 }
 
 func (p *EgressProxy) servePassthroughConnect(call *callContext, authority *ConnectAuthority) {
@@ -1125,7 +1131,9 @@ func (p *EgressProxy) roundTripAndWrite(
 	scrubber *Scrubber,
 	dropCookies bool,
 	customTransport *http.Transport,
+	retry *claudeRetry,
 ) {
+	defer retry.release()
 	var primary, fresh *http.Transport
 	if customTransport != nil {
 		primary = customTransport
@@ -1167,6 +1175,22 @@ func (p *EgressProxy) roundTripAndWrite(
 		if retryReq, rerr := buildReq(); rerr == nil {
 			resp, err = fresh.RoundTrip(retryReq)
 		}
+	}
+	if retry != nil {
+		// Released before the answer is streamed: a kept body must not live as long as a stream.
+		if err == nil && resp.StatusCode == http.StatusUnauthorized && retry.renew(call.r.Context()) {
+			// Nothing of this first answer has been written to the client.
+			_, _ = io.CopyN(io.Discard, resp.Body, 64*1024)
+			resp.Body.Close()
+			outHeaders, scrubber = retry.headers, retry.scrubber
+			if retry.body != nil {
+				body = retry.body.replay
+			}
+			if req, err = buildReq(); err == nil {
+				resp, err = primary.RoundTrip(req)
+			}
+		}
+		retry.release()
 	}
 	if err != nil {
 		status := http.StatusBadGateway
