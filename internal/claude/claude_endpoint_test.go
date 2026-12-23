@@ -99,6 +99,44 @@ func TestEndpointFailureReasons(t *testing.T) {
 	}
 }
 
+func TestEndpointRefreshExpiry(t *testing.T) {
+	now := time.Date(2026, 12, 21, 0, 0, 0, 0, time.UTC)
+	cases := []struct {
+		name  string
+		field string
+		want  time.Duration // 0: no refresh expiry
+	}{
+		{"present", `,"refresh_token_expires_in":2592000`, 30 * 24 * time.Hour},
+		{"absent", ``, 0},
+		{"null", `,"refresh_token_expires_in":null`, 0},
+		{"zero", `,"refresh_token_expires_in":0`, 0},
+		{"negative", `,"refresh_token_expires_in":-5`, 0},
+		{"string", `,"refresh_token_expires_in":"2592000"`, 0},
+		{"object", `,"refresh_token_expires_in":{"seconds":5}`, 0},
+		{"more than a duration holds", `,"refresh_token_expires_in":1e18`, 0},
+		{"just over a duration", `,"refresh_token_expires_in":9223372037`, 0},
+		{"more than a float holds", `,"refresh_token_expires_in":1e999`, 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, _ := endpointFake(t, http.StatusOK, `{"access_token":"a","refresh_token":"r2","expires_in":60`+tc.field+`}`)
+			rot := (&TokenEndpoint{URL: srv.URL}).Refresh(context.Background(), "r", now).Rotation
+			if !rot.Succeeded() || rot.AccessToken != "a" || rot.RefreshToken == nil || *rot.RefreshToken != "r2" {
+				t.Fatalf("the refresh must succeed: %v", rot)
+			}
+			if tc.want == 0 {
+				if rot.RefreshExpiresAt != nil {
+					t.Fatalf("refreshExpiresAt %v, want none", rot.RefreshExpiresAt)
+				}
+				return
+			}
+			if rot.RefreshExpiresAt == nil || !rot.RefreshExpiresAt.Equal(now.Add(tc.want)) {
+				t.Fatalf("refreshExpiresAt %v, want %v", rot.RefreshExpiresAt, now.Add(tc.want))
+			}
+		})
+	}
+}
+
 func TestEndpointTransportFailures(t *testing.T) {
 	t.Run("unreachable", func(t *testing.T) {
 		srv := httptest.NewServer(http.NotFoundHandler())

@@ -80,6 +80,7 @@ UPDATE egress_claude_credential
 SET access_token       = $2,
     refresh_token      = $3,
     expires_at         = $4,
+    refresh_expires_at = COALESCE(sqlc.narg(refresh_expires_at), refresh_expires_at),
     scopes             = COALESCE(sqlc.narg(scopes), scopes),
     updated_at         = $5,
     last_refresh_at    = $5,

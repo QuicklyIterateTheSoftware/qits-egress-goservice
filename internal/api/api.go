@@ -317,6 +317,9 @@ func (h Handler) putClaudeCredential(w http.ResponseWriter, r *http.Request) {
 		}
 		t := outcome.Rotation.ExpiresAt.UTC()
 		expiresAt = &t
+		if outcome.Rotation.RefreshExpiresAt != nil {
+			refreshExpiresAt = outcome.Rotation.RefreshExpiresAt
+		}
 		if outcome.Rotation.Scopes != nil {
 			scopesStr = *outcome.Rotation.Scopes
 		}

@@ -33,6 +33,8 @@ type doorClaude struct {
 	calls       atomic.Int32
 	mu          sync.Mutex
 	lastRefresh string
+	// refreshExpiresIn is answered as refresh_token_expires_in when positive.
+	refreshExpiresIn atomic.Int64
 }
 
 func (c *doorClaude) last() string {
@@ -58,12 +60,16 @@ func doorClaudeServer(t *testing.T) (*doorClaude, string) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
+		answer := map[string]any{
 			"access_token":  doorRotatedAccess,
 			"refresh_token": doorRotatedRefresh,
 			"expires_in":    8 * 3600,
 			"scope":         doorRotatedScopes,
-		})
+		}
+		if s := c.refreshExpiresIn.Load(); s > 0 {
+			answer["refresh_token_expires_in"] = s
+		}
+		_ = json.NewEncoder(w).Encode(answer)
 	}))
 	t.Cleanup(srv.Close)
 	return c, srv.URL + "/v1/oauth/token"
@@ -324,6 +330,30 @@ func TestClaudeCredentialDoorAnExpiredHandOverIsRefreshedAndTheRotatedPairStored
 	}
 	if cur := e.ClaudeCreds.Current(); cur == nil || cur.AccessToken != doorRotatedAccess || !e.ClaudeCreds.Usable() {
 		t.Fatal("the replica holds the rotated login")
+	}
+}
+
+func TestClaudeCredentialDoorARefreshedHandOverStoresTheRefreshExpiryItIsGiven(t *testing.T) {
+	e := doorStart(t)
+	body := strings.Replace(doorLogin(doorAccess, doorRefresh, doorAgo(time.Hour)),
+		`"expiresAt"`, `"refreshTokenExpiresAt":`+jsonNum(doorComfortable)+`,"expiresAt"`, 1)
+
+	res, b := e.put(t, e.runner, "replace", body)
+	doorExpect(t, res, b, http.StatusNoContent)
+	if got := e.held(t).RefreshExpiresAt; got == nil || !got.Equal(time.UnixMilli(doorComfortable)) {
+		t.Fatalf("no expiry answered: the body's is stored, got %v", got)
+	}
+
+	e.claude.refreshExpiresIn.Store(30 * 24 * 3600)
+	before := time.Now().Add(30 * 24 * time.Hour).Truncate(time.Microsecond)
+	res, b = e.put(t, e.runner, "replace", body)
+	doorExpect(t, res, b, http.StatusNoContent)
+	after := time.Now().Add(30 * 24 * time.Hour)
+	if got := e.held(t).RefreshExpiresAt; got == nil || got.Before(before) || got.After(after) {
+		t.Fatalf("the answered expiry is stored, got %v, want between %v and %v", got, before, after)
+	}
+	if e.claude.calls.Load() != 2 {
+		t.Fatalf("two refresh calls, got %d", e.claude.calls.Load())
 	}
 }
 

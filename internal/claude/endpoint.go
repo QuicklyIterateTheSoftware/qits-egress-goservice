@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"strings"
 	"time"
@@ -87,6 +88,8 @@ func (e *TokenEndpoint) Refresh(ctx context.Context, refreshToken string, now ti
 		RefreshToken string  `json:"refresh_token"`
 		ExpiresIn    float64 `json:"expires_in"`
 		Scope        string  `json:"scope"`
+		// Raw, because a wrong type here must not fail the answer: the refresh token is spent.
+		RefreshTokenExpiresIn json.RawMessage `json:"refresh_token_expires_in"`
 	}
 	if err := json.Unmarshal(raw, &parsed); err != nil {
 		return TokenOutcome{
@@ -117,11 +120,27 @@ func (e *TokenEndpoint) Refresh(ctx context.Context, refreshToken string, now ti
 	}
 	return TokenOutcome{
 		Rotation: store.Rotation{
-			AccessToken:  parsed.AccessToken,
-			RefreshToken: rotRefresh,
-			ExpiresAt:    now.Add(time.Duration(int64(parsed.ExpiresIn)) * time.Second),
-			Scopes:       rotScope,
+			AccessToken:      parsed.AccessToken,
+			RefreshToken:     rotRefresh,
+			ExpiresAt:        now.Add(time.Duration(int64(parsed.ExpiresIn)) * time.Second),
+			RefreshExpiresAt: refreshExpiry(parsed.RefreshTokenExpiresIn, now),
+			Scopes:           rotScope,
 		},
 		Status: &status,
 	}
+}
+
+// refreshExpiry returns now plus the seconds in raw, or nil when raw is absent, no number, not
+// positive, or more than a time.Duration holds.
+func refreshExpiry(raw json.RawMessage, now time.Time) *time.Time {
+	var seconds float64
+	if len(raw) == 0 || json.Unmarshal(raw, &seconds) != nil {
+		return nil
+	}
+	nanos := seconds * float64(time.Second)
+	if nanos <= 0 || nanos >= math.MaxInt64 {
+		return nil
+	}
+	t := now.Add(time.Duration(nanos))
+	return &t
 }

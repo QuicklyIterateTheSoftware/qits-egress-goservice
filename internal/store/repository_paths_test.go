@@ -185,6 +185,43 @@ func TestRepositoryRefreshKeepsTheRefreshTokenAndScopesWhenNotRotated(t *testing
 	}
 }
 
+func TestRepositoryRefreshMovesTheRefreshExpiryOnlyWhenGiven(t *testing.T) {
+	ctx := context.Background()
+	repo := store.NewRepository(testkit.Database(t))
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	signedIn := now.Add(5 * 24 * time.Hour)
+	moved := now.Add(30 * 24 * time.Hour)
+	if err := repo.ReplaceClaudeCredential(ctx, store.ClaudeLogin{
+		AccessToken: "a1", RefreshToken: "r1", ExpiresAt: now, RefreshExpiresAt: &signedIn, Source: "s",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []struct {
+		name        string
+		given, want *time.Time
+	}{
+		{"not given", nil, &signedIn},
+		{"given", &moved, &moved},
+		{"not given again", nil, &moved},
+	} {
+		res, held, err := repo.RefreshClaudeCredential(ctx, time.Hour, now, func(store.ClaudeCredential) store.Rotation {
+			return store.Rotation{AccessToken: "a2", ExpiresAt: now, RefreshExpiresAt: step.given}
+		})
+		if err != nil || res != store.RefreshRotated {
+			t.Fatalf("%s: %v %v", step.name, res, err)
+		}
+		stored, err := repo.HeldClaudeCredential(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for where, c := range map[string]*store.ClaudeCredential{"returned": held, "stored": stored} {
+			if c.RefreshExpiresAt == nil || !c.RefreshExpiresAt.Equal(*step.want) {
+				t.Fatalf("%s: %s refreshExpiresAt %v, want %v", step.name, where, c.RefreshExpiresAt, step.want)
+			}
+		}
+	}
+}
+
 func TestRepositoryRefreshWriteFailuresAreReported(t *testing.T) {
 	ctx := context.Background()
 	pool := testkit.Database(t)

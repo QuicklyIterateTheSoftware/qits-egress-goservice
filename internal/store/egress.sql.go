@@ -266,7 +266,8 @@ UPDATE egress_claude_credential
 SET access_token       = $2,
     refresh_token      = $3,
     expires_at         = $4,
-    scopes             = COALESCE($6, scopes),
+    refresh_expires_at = COALESCE($6, refresh_expires_at),
+    scopes             = COALESCE($7, scopes),
     updated_at         = $5,
     last_refresh_at    = $5,
     last_refresh_error = NULL
@@ -274,12 +275,13 @@ WHERE id = $1
 `
 
 type UpdateClaudeCredentialRotatedParams struct {
-	ID           int16
-	AccessToken  string
-	RefreshToken string
-	ExpiresAt    pgtype.Timestamptz
-	UpdatedAt    pgtype.Timestamptz
-	Scopes       *string
+	ID               int16
+	AccessToken      string
+	RefreshToken     string
+	ExpiresAt        pgtype.Timestamptz
+	UpdatedAt        pgtype.Timestamptz
+	RefreshExpiresAt pgtype.Timestamptz
+	Scopes           *string
 }
 
 func (q *Queries) UpdateClaudeCredentialRotated(ctx context.Context, arg UpdateClaudeCredentialRotatedParams) error {
@@ -289,6 +291,7 @@ func (q *Queries) UpdateClaudeCredentialRotated(ctx context.Context, arg UpdateC
 		arg.RefreshToken,
 		arg.ExpiresAt,
 		arg.UpdatedAt,
+		arg.RefreshExpiresAt,
 		arg.Scopes,
 	)
 	return err

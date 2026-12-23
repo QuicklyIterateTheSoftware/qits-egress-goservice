@@ -84,8 +84,10 @@ type Rotation struct {
 	AccessToken  string
 	RefreshToken *string
 	ExpiresAt    time.Time
-	Scopes       *string
-	Error        string
+	// RefreshExpiresAt is nil when the endpoint named no refresh expiry: the stored one stays.
+	RefreshExpiresAt *time.Time
+	Scopes           *string
+	Error            string
 }
 
 // Succeeded reports whether the refresh succeeded.
@@ -326,12 +328,13 @@ func (r *Repository) RefreshClaudeCredential(
 		nextRefresh = *rot.RefreshToken
 	}
 	if err := qtx.UpdateClaudeCredentialRotated(ctx, UpdateClaudeCredentialRotatedParams{
-		ID:           ClaudeCredentialRowID,
-		AccessToken:  rot.AccessToken,
-		RefreshToken: nextRefresh,
-		ExpiresAt:    ts(rot.ExpiresAt),
-		UpdatedAt:    ts(now),
-		Scopes:       rot.Scopes,
+		ID:               ClaudeCredentialRowID,
+		AccessToken:      rot.AccessToken,
+		RefreshToken:     nextRefresh,
+		ExpiresAt:        ts(rot.ExpiresAt),
+		RefreshExpiresAt: tsPtr(rot.RefreshExpiresAt),
+		UpdatedAt:        ts(now),
+		Scopes:           rot.Scopes,
 	}); err != nil {
 		return RefreshFailed, &held, err
 	}
@@ -341,6 +344,9 @@ func (r *Repository) RefreshClaudeCredential(
 	held.AccessToken = rot.AccessToken
 	held.RefreshToken = nextRefresh
 	held.ExpiresAt = rot.ExpiresAt
+	if rot.RefreshExpiresAt != nil {
+		held.RefreshExpiresAt = rot.RefreshExpiresAt
+	}
 	if rot.Scopes != nil {
 		held.Scopes = *rot.Scopes
 	}

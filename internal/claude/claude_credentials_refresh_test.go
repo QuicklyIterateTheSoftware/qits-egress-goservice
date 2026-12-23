@@ -36,6 +36,8 @@ type refresherEndpoint struct {
 	answer atomic.Int32
 	mu     sync.Mutex
 	bodies []map[string]string
+	// refreshExpiresIn is answered as refresh_token_expires_in unless nil. Set before the first call.
+	refreshExpiresIn any
 }
 
 func newRefresherEndpoint(t *testing.T) *refresherEndpoint {
@@ -56,13 +58,17 @@ func newRefresherEndpoint(t *testing.T) *refresherEndpoint {
 			_, _ = io.WriteString(w, `{"error":"invalid_grant","echo":"`+refresherOldRefresh+`"}`)
 			return
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{
+		answer := map[string]any{
 			"token_type":    "Bearer",
 			"access_token":  refresherNewAccess,
 			"refresh_token": refresherNewRefresh,
 			"expires_in":    28800,
 			"scope":         "user:inference user:profile",
-		})
+		}
+		if e.refreshExpiresIn != nil {
+			answer["refresh_token_expires_in"] = e.refreshExpiresIn
+		}
+		_ = json.NewEncoder(w).Encode(answer)
 	}))
 	t.Cleanup(e.srv.Close)
 	return e
@@ -264,6 +270,67 @@ func TestRefresherRefusalIsRecordedWithoutTheBody(t *testing.T) {
 	}
 	if strings.Contains(log.String(), refresherNewAccess) || strings.Contains(log.String(), refresherNewRefresh) {
 		t.Fatal("log leaked the rotated pair")
+	}
+}
+
+func TestRefresherStoresAndLogsTheRefreshExpiry(t *testing.T) {
+	now := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+	before := now.Add(5 * 24 * time.Hour)
+	moved := now.Add(30 * 24 * time.Hour)
+	cases := []struct {
+		name     string
+		held     *time.Time
+		answer   any
+		want     *time.Time
+		wantLine string
+	}{
+		{"present moves the date", &before, 30 * 24 * 3600, &moved, "refreshExpiryAnswered=true refreshExpiresAt=2027-01-20T10:00:00Z"},
+		{"present sets a missing date", nil, 30 * 24 * 3600, &moved, "refreshExpiryAnswered=true refreshExpiresAt=2027-01-20T10:00:00Z"},
+		{"absent keeps the date", &before, nil, &before, "refreshExpiryAnswered=false refreshExpiresAt=2026-12-26T10:00:00Z"},
+		{"zero keeps the date", &before, 0, &before, "refreshExpiryAnswered=false refreshExpiresAt=2026-12-26T10:00:00Z"},
+		{"a wrong type keeps the date", &before, "2592000", &before, "refreshExpiryAnswered=false refreshExpiresAt=2026-12-26T10:00:00Z"},
+		{"absent and none held", nil, nil, nil, `refreshExpiryAnswered=false refreshExpiresAt=""`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			repo := store.NewRepository(testkit.Database(t))
+			ep := newRefresherEndpoint(t)
+			ep.refreshExpiresIn = tc.answer
+			log := &refresherLog{}
+			c := claude.NewCredentials(claude.Options{
+				Repo:     repo,
+				Endpoint: &claude.TokenEndpoint{URL: ep.srv.URL, ClientID: refresherClientID},
+				Now:      func() time.Time { return now },
+				Log:      slog.New(slog.NewTextHandler(log, nil)),
+			})
+			if err := repo.ReplaceClaudeCredential(ctx, store.ClaudeLogin{
+				AccessToken: refresherOldAccess, RefreshToken: refresherOldRefresh,
+				ExpiresAt: now.Add(10 * time.Minute), RefreshExpiresAt: tc.held, Source: "t",
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if res, err := c.RefreshIfDue(ctx); err != nil || res != store.RefreshRotated {
+				t.Fatalf("got %v %v", res, err)
+			}
+			held := refresherHeld(t, repo)
+			if held.AccessToken != refresherNewAccess || held.RefreshToken != refresherNewRefresh {
+				t.Fatal("rotated pair not stored")
+			}
+			got := held.RefreshExpiresAt
+			if (got == nil) != (tc.want == nil) || got != nil && !got.Equal(*tc.want) {
+				t.Fatalf("stored refreshExpiresAt %v, want %v", got, tc.want)
+			}
+			out := log.String()
+			if !strings.Contains(out, `msg="the claude credential is refreshed" `+tc.wantLine+"\n") {
+				t.Fatalf("log %q, want %q", out, tc.wantLine)
+			}
+			for _, leak := range []string{refresherOldAccess, refresherOldRefresh, refresherNewAccess, refresherNewRefresh} {
+				if strings.Contains(out, leak) {
+					t.Fatal("log leaked a token")
+				}
+			}
+		})
 	}
 }
 

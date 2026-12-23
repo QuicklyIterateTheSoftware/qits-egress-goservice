@@ -202,15 +202,23 @@ func (c *Credentials) RefreshIfDue(ctx context.Context) (store.RefreshResult, er
 		return store.RefreshNotHeld, nil
 	}
 	now := c.now().UTC()
+	refreshExpiryAnswered := false
 	res, held, err := c.repo.RefreshClaudeCredential(ctx, c.refreshMargin, now, func(h store.ClaudeCredential) store.Rotation {
-		return c.endpoint.Refresh(ctx, h.RefreshToken, now).Rotation
+		rot := c.endpoint.Refresh(ctx, h.RefreshToken, now).Rotation
+		refreshExpiryAnswered = rot.RefreshExpiresAt != nil
+		return rot
 	})
 	if err != nil {
 		return res, err
 	}
 	switch res {
 	case store.RefreshRotated:
-		c.log.Info("the claude credential is refreshed")
+		refreshExp := ""
+		if held != nil && held.RefreshExpiresAt != nil {
+			refreshExp = held.RefreshExpiresAt.UTC().Format(time.RFC3339)
+		}
+		c.log.Info("the claude credential is refreshed",
+			"refreshExpiryAnswered", refreshExpiryAnswered, "refreshExpiresAt", refreshExp)
 		_ = c.Reload(ctx)
 	case store.RefreshFailed:
 		reason := "unknown"
