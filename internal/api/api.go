@@ -302,7 +302,7 @@ func (h Handler) PutClaudeCredential(ctx context.Context, call apigen.PutClaudeC
 	spent := expiresAt == nil || expiresAt.Sub(now) < margin
 	if spent {
 		if h.ClaudeCreds == nil {
-			return apigen.PutClaudeCredential422(apigen.RefreshFailed{Error: "login cannot be refreshed"}), nil
+			return apigen.PutClaudeCredential422(apigen.RefreshFailed{Error: "login cannot be refreshed", Status: nil}), nil
 		}
 		outcome := h.ClaudeCreds.RefreshUnstored(ctx, refreshTok)
 		if !outcome.Rotation.Succeeded() {
@@ -378,7 +378,7 @@ func (h Handler) GetClaudeCredential(ctx context.Context, _ apigen.GetClaudeCred
 		return none, &failure{"failed to read claude credential", "could not read claude credential", err}
 	}
 	if held == nil {
-		return apigen.GetClaudeCredential200(apigen.ClaudeCredentialStatus{}), nil
+		return apigen.GetClaudeCredential200(apigen.ClaudeCredentialStatus{Held: false, Usable: false, ExpiresAt: nil, RefreshExpiresAt: nil, Scopes: nil, SubscriptionType: nil, RateLimitTier: nil, Source: nil, UpdatedAt: nil, LastRefreshAt: nil, LastRefreshError: nil}), nil
 	}
 
 	now := time.Now().UTC()
