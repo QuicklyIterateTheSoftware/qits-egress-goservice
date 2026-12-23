@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"qits.wohlben.eu/qits-egress-goservice/internal/api"
-	"qits.wohlben.eu/qits-egress-goservice/internal/grants"
+	"qits.wohlben.eu/qits-egress-goservice/internal/apigen"
 	"qits.wohlben.eu/qits-egress-goservice/internal/testkit"
 	"qits.wohlben.eu/qits-integrations-golib/auth"
 	"qits.wohlben.eu/qits-integrations-golib/db"
@@ -181,7 +181,7 @@ func TestGrantTableDoorTheDeployerPeopleAndAgentsReadTheHeldTable(t *testing.T) 
 	for name, tok := range readers {
 		res, b := e.Request(t, http.MethodGet, grantDoorPath, tok, "")
 		grantDoorStatus(t, res, b, http.StatusOK)
-		var held grants.HeldTable
+		var held apigen.HeldGrantTable
 		if err := json.Unmarshal([]byte(b), &held); err != nil {
 			t.Fatal(err)
 		}
@@ -210,7 +210,7 @@ func TestGrantTableDoorATableWithoutPrincipalsStillLoadsAndIsServedWithThem(t *t
 	}
 	res, b = e.Request(t, http.MethodGet, grantDoorPath, e.caller(t, "person", "qits:admin"), "")
 	grantDoorStatus(t, res, b, http.StatusOK)
-	var held grants.HeldTable
+	var held apigen.HeldGrantTable
 	_ = json.Unmarshal([]byte(b), &held)
 	if *held.Routes[0].Principal != "application:qits-edge" || *held.Routes[0].Application != "qits-edge" ||
 		*held.Refused[0].Principal != "application:qits-ci" {

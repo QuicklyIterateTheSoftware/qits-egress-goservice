@@ -1,0 +1,9 @@
+# The routes that are no operation of docs/openapi.yml. openapigen check refuses any other
+# route registered by hand (qits-4859).
+exceptions:
+  - route: /egress/q/
+    reason: the subtree of the health probes and the OpenAPI document
+  - route: GET /q/openapi
+    reason: serves the OpenAPI document
+  - route: GET /q/health/started
+    reason: a health probe

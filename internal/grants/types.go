@@ -3,7 +3,6 @@ package grants
 
 import (
 	"strings"
-	"time"
 )
 
 // GrantTable is the wire payload pushed by qits-deployments (PUT /egress/api/grant-table).
@@ -75,12 +74,4 @@ func (r *Refused) Normalize() {
 			r.Principal = nil
 		}
 	}
-}
-
-// HeldTable is the GET /egress/api/grant-table response body.
-type HeldTable struct {
-	Version    int64     `json:"version"`
-	ReceivedAt time.Time `json:"receivedAt"`
-	Routes     []Route   `json:"routes"`
-	Refused    []Refused `json:"refused"`
 }

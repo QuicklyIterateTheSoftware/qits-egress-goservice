@@ -42,8 +42,8 @@
           "operationId": "getGrantTable",
           "method": "GET",
           "path": "/egress/api/grant-table",
-          "dto": null,
-          "kind": null,
+          "dto": "HeldGrantTable",
+          "kind": "schema",
           "cardinality": "single"
         },
         {

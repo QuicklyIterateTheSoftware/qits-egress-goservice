@@ -1,107 +1,204 @@
-# Edit by hand. internal/contracts (TestOpenAPI, TestRoles) holds it to the code.
+# Edit by hand, then run openapigen (README.md): internal/apigen, the types and routes the
+# service is made of, is generated from it. Properties stand in the order they are sent,
+# and required says that a field is always there.
 ---
 openapi: 3.1.0
 components:
   schemas:
     ClaudeAiOauth:
       type: object
+      required: [accessToken, refreshToken]
       properties:
         accessToken:
           type: string
         refreshToken:
           type: string
         expiresAt:
-          type: integer
+          type: [integer, "null"]
           format: int64
         refreshTokenExpiresAt:
-          type: integer
+          type: [integer, "null"]
           format: int64
         scopes:
-          type: array
+          type: [array, "null"]
           items:
             type: string
         subscriptionType:
-          type: string
+          type: [string, "null"]
         rateLimitTier:
-          type: string
+          type: [string, "null"]
     ClaudeCredentialStatus:
       type: object
+      description: "All but held and usable are null while no login is held."
+      required: [held, usable, expiresAt, refreshExpiresAt, scopes, subscriptionType, rateLimitTier, source, updatedAt, lastRefreshAt, lastRefreshError]
       properties:
         held:
           type: boolean
         usable:
           type: boolean
         expiresAt:
-          $ref: "#/components/schemas/Instant"
+          type: [string, "null"]
+          format: date-time
         refreshExpiresAt:
-          $ref: "#/components/schemas/Instant"
+          type: [string, "null"]
+          format: date-time
         scopes:
-          type: array
+          type: [array, "null"]
           items:
             type: string
         subscriptionType:
-          type: string
+          type: [string, "null"]
         rateLimitTier:
-          type: string
+          type: [string, "null"]
         source:
-          type: string
+          type: [string, "null"]
         updatedAt:
-          $ref: "#/components/schemas/Instant"
+          type: [string, "null"]
+          format: date-time
         lastRefreshAt:
-          $ref: "#/components/schemas/Instant"
+          type: [string, "null"]
+          format: date-time
         lastRefreshError:
+          type: [string, "null"]
+    CredentialHeld:
+      type: object
+      required: [held]
+      properties:
+        held:
+          type: boolean
+          description: Always true.
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
           type: string
     GrantTable:
       type: object
+      required: [version]
       properties:
         version:
           type: integer
           format: int64
         routes:
-          type: array
+          type: [array, "null"]
           items:
             $ref: "#/components/schemas/Route"
         refused:
-          type: array
+          type: [array, "null"]
           items:
             $ref: "#/components/schemas/Refused"
-    Instant:
-      type: string
-      format: date-time
-      examples:
-      - 2022-03-10T16:15:50Z
-    Refused:
+    HeldGrantTable:
       type: object
+      description: "The table held, each entry with its principal: application:<application> where the push named none."
+      required: [version, receivedAt, routes, refused]
+      properties:
+        version:
+          type: integer
+          format: int64
+        receivedAt:
+          $ref: "#/components/schemas/Instant"
+        routes:
+          type: array
+          items:
+            $ref: "#/components/schemas/HeldRoute"
+        refused:
+          type: array
+          items:
+            $ref: "#/components/schemas/HeldRefused"
+    HeldRefused:
+      type: object
+      required: [principal, application, deployedVersion, reason]
       properties:
         principal:
-          type: string
+          type: [string, "null"]
         application:
-          type: string
+          type: [string, "null"]
         deployedVersion:
-          type: string
+          type: [string, "null"]
         reason:
           type: string
-    Route:
+    HeldRoute:
       type: object
+      required: [principal, application, environment, deployedVersion, name, target, secret, inject, methods]
       properties:
         principal:
-          type: string
+          type: [string, "null"]
         application:
-          type: string
+          type: [string, "null"]
         environment:
-          type: string
+          type: [string, "null"]
         deployedVersion:
-          type: string
+          type: [string, "null"]
         name:
           type: string
         target:
           type: string
         secret:
-          type: string
+          type: [string, "null"]
         inject:
-          type: string
+          type: [string, "null"]
         methods:
           type: array
+          items:
+            type: string
+    Instant:
+      type: string
+      format: date-time
+      examples:
+      - 2022-03-10T16:15:50Z
+    OlderTable:
+      type: object
+      required: [error, held]
+      properties:
+        error:
+          type: string
+        held:
+          type: integer
+          format: int64
+          description: The version held.
+    Refused:
+      type: object
+      properties:
+        principal:
+          type: [string, "null"]
+        application:
+          type: [string, "null"]
+        deployedVersion:
+          type: [string, "null"]
+        reason:
+          type: string
+    RefreshFailed:
+      type: object
+      required: [error, status]
+      properties:
+        error:
+          type: string
+        status:
+          type: [integer, "null"]
+          format: int32
+          description: What the token endpoint answered; null when it was not asked or did not answer.
+    Route:
+      type: object
+      properties:
+        principal:
+          type: [string, "null"]
+        application:
+          type: [string, "null"]
+        environment:
+          type: [string, "null"]
+        deployedVersion:
+          type: [string, "null"]
+        name:
+          type: string
+        target:
+          type: string
+        secret:
+          type: [string, "null"]
+        inject:
+          type: [string, "null"]
+        methods:
+          type: [array, "null"]
           items:
             type: string
   securitySchemes:
@@ -118,8 +215,10 @@ paths:
       parameters:
       - name: mode
         in: query
+        required: true
         schema:
           type: string
+          enum: [adopt, replace]
       requestBody:
         content:
           application/json:
@@ -131,13 +230,29 @@ paths:
           description: Stored
         "400":
           description: "Not adopt or replace, a token missing, or a placeholder"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "403":
           description: Not the runner
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "409":
           description: "adopt, and a usable login is held already"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CredentialHeld"
         "422":
           description: "The expiry missing, past or within the refresh margin, and\
             \ the refresh failed: nothing stored"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RefreshFailed"
         "401":
           description: Not Authorized
       tags:
@@ -182,10 +297,22 @@ paths:
           description: "Stored, or the same version is already held"
         "400":
           description: "No table, or a table without a version"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "403":
           description: Not qits-deployments' own client
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "409":
           description: Older than the table held
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OlderTable"
         "401":
           description: Not Authorized
       tags:
@@ -201,11 +328,20 @@ paths:
           description: The table held
           content:
             application/json:
-              schema: {}
+              schema:
+                $ref: "#/components/schemas/HeldGrantTable"
         "403":
           description: A service other than qits-deployments
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "404":
           description: No table was pushed yet
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "401":
           description: Not Authorized
       tags:
@@ -221,6 +357,7 @@ paths:
     get:
       summary: "A WebSocket spliced to the egress proxy, under the caller's name"
       operationId: openForward
+      x-qits-raw: a WebSocket
       x-qits-any-caller: Every caller may use the proxy. The grant table says where to.
       responses:
         "101":

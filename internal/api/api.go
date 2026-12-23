@@ -6,17 +6,21 @@
 package api
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
-	"io"
+	"errors"
 	"log/slog"
 	"net/http"
 	"strings"
 	"time"
 
 	"qits.wohlben.eu/qits-egress-goservice/docs"
+	"qits.wohlben.eu/qits-egress-goservice/internal/apigen"
 	"qits.wohlben.eu/qits-egress-goservice/internal/claude"
 	"qits.wohlben.eu/qits-egress-goservice/internal/grants"
 	"qits.wohlben.eu/qits-egress-goservice/internal/store"
+	"qits.wohlben.eu/qits-integrations-golib/apicall"
 	"qits.wohlben.eu/qits-integrations-golib/apidocs"
 	"qits.wohlben.eu/qits-integrations-golib/auth"
 	"qits.wohlben.eu/qits-integrations-golib/health"
@@ -62,10 +66,9 @@ func New(h Handler) http.Handler {
 // Register mounts every management route: the API, the forward door, health
 // and the OpenAPI document. contracts.CheckOpenAPI holds docs/openapi.yml to them.
 func (h Handler) Register(mux RouteMux) {
-	h.registerREST(mux)
-	if h.ForwardDoor != nil {
-		mux.Handle("GET /egress/api/forward", h.ForwardDoor)
-	}
+	apigen.RegisterGrantTableResource(mux, h, h.gate, h.failed)
+	apigen.RegisterClaudeCredentialResource(mux, h, h.gate, h.failed)
+	apigen.RegisterForwardResource(mux, h, h.gate, h.failed)
 	q := http.NewServeMux()
 	if h.Probes != nil {
 		h.Probes.Register(q)
@@ -77,13 +80,61 @@ func (h Handler) Register(mux RouteMux) {
 	mux.Handle("/egress/q/", http.StripPrefix("/egress", q))
 }
 
-// registerREST mounts the REST routes.
-func (h Handler) registerREST(mux RouteMux) {
-	mw := h.requireRoles
-	mux.Handle("PUT /egress/api/grant-table", mw(RoleSystem)(http.HandlerFunc(h.putGrantTable)))
-	mux.Handle("GET /egress/api/grant-table", mw(RoleSystem, RoleAdmin, RoleAdminAgent, RoleDeskAdmin, RoleAgent)(http.HandlerFunc(h.getGrantTable)))
-	mux.Handle("PUT /egress/api/claude-credential", mw(RoleTargetRunner)(http.HandlerFunc(h.putClaudeCredential)))
-	mux.Handle("GET /egress/api/claude-credential", mw(RoleAgent, RoleSystem, RoleAdmin, RoleTargetRunner)(http.HandlerFunc(h.getClaudeCredential)))
+// roles are who may call an operation. The forward door asks the identity itself: it takes every
+// caller the proxy knows.
+var roles = map[apicall.Operation][]string{
+	apigen.OpPutGrantTable:       {RoleSystem},
+	apigen.OpGetGrantTable:       {RoleSystem, RoleAdmin, RoleAdminAgent, RoleDeskAdmin, RoleAgent},
+	apigen.OpPutClaudeCredential: {RoleTargetRunner},
+	apigen.OpGetClaudeCredential: {RoleAgent, RoleSystem, RoleAdmin, RoleTargetRunner},
+}
+
+func (h Handler) gate(op apicall.Operation, next http.Handler) http.Handler {
+	if op == apigen.OpOpenForward {
+		return next
+	}
+	return apicall.Roles(h.requireRoles, roles)(op, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		next.ServeHTTP(withoutNewline{w}, r)
+	}))
+}
+
+// withoutNewline writes an answer as this service always has: apicall ends it with a newline.
+type withoutNewline struct{ http.ResponseWriter }
+
+func (w withoutNewline) Write(p []byte) (int, error) {
+	if n, err := w.ResponseWriter.Write(bytes.TrimSuffix(p, []byte("\n"))); err != nil {
+		return n, err
+	}
+	return len(p), nil
+}
+
+// failure is an error whose 500 says text; the log says message.
+type failure struct {
+	message, text string
+	err           error
+}
+
+func (f *failure) Error() string { return f.message + ": " + f.err.Error() }
+
+func (f *failure) Unwrap() error { return f.err }
+
+// failed is the body of a 500.
+func (h Handler) failed(r *http.Request, err error) any {
+	var f *failure
+	if !errors.As(err, &f) {
+		f = &failure{"an answer could not be written", "could not answer", err}
+	}
+	h.logFailure(r, f.message, f.err)
+	return apigen.Error{Error: f.text}
+}
+
+// OpenForward is the forward door.
+func (h Handler) OpenForward(w http.ResponseWriter, r *http.Request) {
+	if h.ForwardDoor == nil {
+		http.NotFound(w, r)
+		return
+	}
+	h.ForwardDoor.ServeHTTP(w, r)
 }
 
 func (h Handler) requireRoles(roles ...string) func(http.Handler) http.Handler {
@@ -109,149 +160,116 @@ func (h Handler) publisherPrincipal() string {
 	return "subject:" + h.Publisher
 }
 
-func (h Handler) putGrantTable(w http.ResponseWriter, r *http.Request) {
-	claims := auth.ClaimsFrom(r.Context())
-	if !h.isPublisher(claims) {
-		writeJSON(w, http.StatusForbidden, map[string]any{
-			"error": "the grant table is pushed and read back by qits-deployments' own client only",
-		})
-		return
+const (
+	publisherOnly = "the grant table is pushed and read back by qits-deployments' own client only"
+	noVersion     = "a grant table carries a positive version"
+)
+
+// PutGrantTable stores the grant table in force.
+func (h Handler) PutGrantTable(ctx context.Context, call apigen.PutGrantTableCall) (none apigen.PutGrantTableAnswer, _ error) {
+	if !h.isPublisher(auth.ClaimsFrom(ctx)) {
+		return apigen.PutGrantTable403(apigen.Error{Error: publisherOnly}), nil
 	}
-	raw, err := io.ReadAll(io.LimitReader(r.Body, 4<<20))
-	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "a grant table carries a positive version"})
-		return
+	sent, err := call.Body(4 << 20)
+	if err != nil || sent.Version <= 0 {
+		return apigen.PutGrantTable400(apigen.Error{Error: noVersion}), nil
 	}
-	var table grants.GrantTable
-	if err := json.Unmarshal(raw, &table); err != nil || table.Version <= 0 {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "a grant table carries a positive version"})
-		return
-	}
+	table := tableOf(sent)
 	table.Normalize()
 	canonical, err := json.Marshal(table)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "could not encode grant table"})
-		return
+		return none, &failure{"failed to encode grant table", "could not encode grant table", err}
 	}
-	stored, err := h.Repo.StoreGrantTable(r.Context(), table.Version, canonical, h.publisherPrincipal())
+	stored, err := h.Repo.StoreGrantTable(ctx, table.Version, canonical, h.publisherPrincipal())
 	if err != nil {
-		h.logFailure(r, "failed to store grant table", err)
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "could not store grant table"})
-		return
+		return none, &failure{"failed to store grant table", "could not store grant table", err}
 	}
-	switch stored.Outcome {
-	case store.OutcomeStored:
-		if h.Grants != nil {
-			h.Grants.Adopt(table)
-		}
-		w.WriteHeader(http.StatusNoContent)
-	case store.OutcomeUnchanged:
-		w.WriteHeader(http.StatusNoContent)
-	case store.OutcomeOlder:
-		writeJSON(w, http.StatusConflict, map[string]any{
-			"error": "the table is older than the one held",
-			"held":  stored.Held,
-		})
+	if stored.Outcome == store.OutcomeOlder {
+		return apigen.PutGrantTable409(apigen.OlderTable{Error: "the table is older than the one held", Held: stored.Held}), nil
 	}
+	if stored.Outcome == store.OutcomeStored && h.Grants != nil {
+		h.Grants.Adopt(table)
+	}
+	return apigen.PutGrantTable204(), nil
 }
 
-func (h Handler) getGrantTable(w http.ResponseWriter, r *http.Request) {
-	claims := auth.ClaimsFrom(r.Context())
+// tableOf is a pushed table as grants holds and stores it.
+func tableOf(sent apigen.GrantTable) grants.GrantTable {
+	table := grants.GrantTable{Version: sent.Version}
+	for _, r := range sent.Routes {
+		table.Routes = append(table.Routes, grants.Route(r))
+	}
+	for _, r := range sent.Refused {
+		table.Refused = append(table.Refused, grants.Refused(r))
+	}
+	return table
+}
+
+// GetGrantTable answers the grant table held.
+func (h Handler) GetGrantTable(ctx context.Context, _ apigen.GetGrantTableCall) (none apigen.GetGrantTableAnswer, _ error) {
+	claims := auth.ClaimsFrom(ctx)
 	if claims == nil {
-		w.WriteHeader(http.StatusUnauthorized)
-		return
+		return apigen.GetGrantTable401(), nil
 	}
 	isReader := claims.HasRole(RoleAdmin) || claims.HasRole(RoleAdminAgent) ||
 		claims.HasRole(RoleDeskAdmin) || claims.HasRole(RoleAgent)
 	if !isReader && !h.isPublisher(claims) {
-		writeJSON(w, http.StatusForbidden, map[string]any{
-			"error": "the grant table is pushed and read back by qits-deployments' own client only",
-		})
-		return
+		return apigen.GetGrantTable403(apigen.Error{Error: publisherOnly}), nil
 	}
-	held, err := h.Repo.HeldGrantTable(r.Context())
+	held, err := h.Repo.HeldGrantTable(ctx)
 	if err != nil {
-		h.logFailure(r, "failed to read grant table", err)
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "could not read grant table"})
-		return
+		return none, &failure{"failed to read grant table", "could not read grant table", err}
 	}
 	if held == nil {
-		writeJSON(w, http.StatusNotFound, map[string]any{"error": "no grant table is held"})
-		return
+		return apigen.GetGrantTable404(apigen.Error{Error: "no grant table is held"}), nil
 	}
 	var table grants.GrantTable
 	if err := json.Unmarshal([]byte(held.Body), &table); err != nil {
-		h.logger().Error("corrupt grant table in database", "error", err)
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "corrupt grant table"})
-		return
+		return none, &failure{"corrupt grant table in database", "corrupt grant table", err}
 	}
 	table.Normalize()
-	writeJSON(w, http.StatusOK, grants.HeldTable{
-		Version:    held.Version,
-		ReceivedAt: held.ReceivedAt.UTC(),
-		Routes:     table.Routes,
-		Refused:    table.Refused,
-	})
+	out := apigen.HeldGrantTable{
+		Version: held.Version, ReceivedAt: held.ReceivedAt.UTC(),
+		Routes: make([]apigen.HeldRoute, len(table.Routes)), Refused: make([]apigen.HeldRefused, len(table.Refused)),
+	}
+	for i, r := range table.Routes {
+		out.Routes[i] = apigen.HeldRoute(r)
+	}
+	for i, r := range table.Refused {
+		out.Refused[i] = apigen.HeldRefused(r)
+	}
+	return apigen.GetGrantTable200(out), nil
 }
 
-type claudeAiOauthWire struct {
-	AccessToken           string   `json:"accessToken"`
-	RefreshToken          string   `json:"refreshToken"`
-	ExpiresAt             *int64   `json:"expiresAt"`
-	RefreshTokenExpiresAt *int64   `json:"refreshTokenExpiresAt"`
-	Scopes                []string `json:"scopes"`
-	SubscriptionType      *string  `json:"subscriptionType"`
-	RateLimitTier         *string  `json:"rateLimitTier"`
-}
-
-type claudeCredentialStatusWire struct {
-	Held             bool       `json:"held"`
-	Usable           bool       `json:"usable"`
-	ExpiresAt        *time.Time `json:"expiresAt"`
-	RefreshExpiresAt *time.Time `json:"refreshExpiresAt"`
-	Scopes           []string   `json:"scopes"`
-	SubscriptionType *string    `json:"subscriptionType"`
-	RateLimitTier    *string    `json:"rateLimitTier"`
-	Source           *string    `json:"source"`
-	UpdatedAt        *time.Time `json:"updatedAt"`
-	LastRefreshAt    *time.Time `json:"lastRefreshAt"`
-	LastRefreshError *string    `json:"lastRefreshError"`
-}
-
-func (h Handler) putClaudeCredential(w http.ResponseWriter, r *http.Request) {
+// PutClaudeCredential stores the Claude login the runner hands over, refreshed first when it is
+// about to expire.
+func (h Handler) PutClaudeCredential(ctx context.Context, call apigen.PutClaudeCredentialCall) (none apigen.PutClaudeCredentialAnswer, _ error) {
+	refuse := func(text string) (apigen.PutClaudeCredentialAnswer, error) {
+		return apigen.PutClaudeCredential400(apigen.Error{Error: text}), nil
+	}
 	// auth.Validator.Middleware always admits qits:system; only the runner writes the login.
-	if c := auth.ClaimsFrom(r.Context()); c != nil && !c.HasRole(RoleTargetRunner) {
-		writeJSON(w, http.StatusForbidden, map[string]any{"error": "only the target runner writes the claude credential"})
-		return
+	if c := auth.ClaimsFrom(ctx); c != nil && !c.HasRole(RoleTargetRunner) {
+		return apigen.PutClaudeCredential403(apigen.Error{Error: "only the target runner writes the claude credential"}), nil
 	}
-	mode := r.URL.Query().Get("mode")
-	if mode != "adopt" && mode != "replace" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "mode is adopt or replace"})
-		return
+	mode, err := call.Mode()
+	if err != nil {
+		return refuse("mode is adopt or replace")
 	}
-	raw, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
-	if err != nil || len(strings.TrimSpace(string(raw))) == 0 {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "the body is the claudeAiOauth object"})
-		return
-	}
-	var login claudeAiOauthWire
-	if err := json.Unmarshal(raw, &login); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "the body is the claudeAiOauth object"})
-		return
+	login, err := call.Body(1 << 20)
+	if err != nil {
+		return refuse("the body is the claudeAiOauth object")
 	}
 	accessTok := strings.TrimSpace(login.AccessToken)
 	refreshTok := strings.TrimSpace(login.RefreshToken)
 	if accessTok == "" || refreshTok == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "accessToken and refreshToken are required"})
-		return
+		return refuse("accessToken and refreshToken are required")
 	}
 	if accessTok == claude.Placeholder || refreshTok == claude.Placeholder {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "the placeholder is not a login"})
-		return
+		return refuse("the placeholder is not a login")
 	}
 
 	runner := "-"
-	if c := auth.ClaimsFrom(r.Context()); c != nil && strings.TrimSpace(c.Subject) != "" {
+	if c := auth.ClaimsFrom(ctx); c != nil && strings.TrimSpace(c.Subject) != "" {
 		runner = c.Subject
 	}
 
@@ -264,18 +282,15 @@ func (h Handler) putClaudeCredential(w http.ResponseWriter, r *http.Request) {
 
 	// Conflict check BEFORE any unstored refresh (adopt mode only).
 	overUnusable := false
-	if mode == "adopt" {
-		existing, err := h.Repo.HeldClaudeCredential(r.Context())
+	if mode == apigen.PutClaudeCredentialModeAdopt {
+		existing, err := h.Repo.HeldClaudeCredential(ctx)
 		if err != nil {
-			h.logFailure(r, "failed to check held claude credential", err)
-			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "could not check claude credential"})
-			return
+			return none, &failure{"failed to check held claude credential", "could not check claude credential", err}
 		}
 		if existing != nil {
 			exp := existing.ExpiresAt
 			if claude.Usable(&exp, existing.LastRefreshError, now) {
-				writeJSON(w, http.StatusConflict, map[string]any{"held": true})
-				return
+				return apigen.PutClaudeCredential409(apigen.CredentialHeld{Held: true}), nil
 			}
 			overUnusable = true
 		}
@@ -297,19 +312,15 @@ func (h Handler) putClaudeCredential(w http.ResponseWriter, r *http.Request) {
 	spent := expiresAt == nil || expiresAt.Sub(now) < margin
 	if spent {
 		if h.ClaudeCreds == nil {
-			writeJSON(w, http.StatusUnprocessableEntity, map[string]any{
-				"error":  "login cannot be refreshed",
-				"status": nil,
-			})
-			return
+			return apigen.PutClaudeCredential422(apigen.RefreshFailed{Error: "login cannot be refreshed"}), nil
 		}
-		outcome := h.ClaudeCreds.RefreshUnstored(r.Context(), refreshTok)
+		outcome := h.ClaudeCreds.RefreshUnstored(ctx, refreshTok)
 		if !outcome.Rotation.Succeeded() {
-			writeJSON(w, http.StatusUnprocessableEntity, map[string]any{
-				"error":  "login cannot be refreshed",
-				"status": outcome.Status,
-			})
-			return
+			var status *int32
+			if outcome.Status != nil {
+				status = new(int32(*outcome.Status))
+			}
+			return apigen.PutClaudeCredential422(apigen.RefreshFailed{Error: "login cannot be refreshed", Status: status}), nil
 		}
 		accessTok = outcome.Rotation.AccessToken
 		if outcome.Rotation.RefreshToken != nil && *outcome.Rotation.RefreshToken != "" {
@@ -326,7 +337,7 @@ func (h Handler) putClaudeCredential(w http.ResponseWriter, r *http.Request) {
 	}
 
 	sourcePrefix := "sign-in "
-	if mode == "adopt" {
+	if mode == apigen.PutClaudeCredentialModeAdopt {
 		sourcePrefix = "hand-over "
 	}
 	toStore := store.ClaudeLogin{
@@ -340,29 +351,24 @@ func (h Handler) putClaudeCredential(w http.ResponseWriter, r *http.Request) {
 		Source:           sourcePrefix + runner,
 	}
 
-	if overUnusable || mode == "replace" {
-		if err := h.Repo.ReplaceClaudeCredential(r.Context(), toStore); err != nil {
-			h.logFailure(r, "failed to store claude credential", err)
-			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "could not store claude credential"})
-			return
+	if overUnusable || mode == apigen.PutClaudeCredentialModeReplace {
+		if err := h.Repo.ReplaceClaudeCredential(ctx, toStore); err != nil {
+			return none, &failure{"failed to store claude credential", "could not store claude credential", err}
 		}
 	} else {
-		adopted, err := h.Repo.AdoptClaudeCredential(r.Context(), toStore)
+		adopted, err := h.Repo.AdoptClaudeCredential(ctx, toStore)
 		if err != nil {
-			h.logFailure(r, "failed to adopt claude credential", err)
-			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "could not store claude credential"})
-			return
+			return none, &failure{"failed to adopt claude credential", "could not store claude credential", err}
 		}
 		if !adopted {
-			writeJSON(w, http.StatusConflict, map[string]any{"held": true})
-			return
+			return apigen.PutClaudeCredential409(apigen.CredentialHeld{Held: true}), nil
 		}
 	}
 
 	if h.ClaudeCreds != nil {
-		_ = h.ClaudeCreds.Reload(r.Context())
+		_ = h.ClaudeCreds.Reload(ctx)
 	}
-	w.WriteHeader(http.StatusNoContent)
+	return apigen.PutClaudeCredential204(), nil
 }
 
 // logFailure logs err, why r failed: at debug when r's own caller went away
@@ -375,19 +381,14 @@ func (h Handler) logFailure(r *http.Request, msg string, err error) {
 	h.logger().Log(r.Context(), level, msg, "error", err)
 }
 
-func (h Handler) getClaudeCredential(w http.ResponseWriter, r *http.Request) {
-	held, err := h.Repo.HeldClaudeCredential(r.Context())
+// GetClaudeCredential says whether a login is held, and its state; never a token.
+func (h Handler) GetClaudeCredential(ctx context.Context, _ apigen.GetClaudeCredentialCall) (none apigen.GetClaudeCredentialAnswer, _ error) {
+	held, err := h.Repo.HeldClaudeCredential(ctx)
 	if err != nil {
-		h.logFailure(r, "failed to read claude credential", err)
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "could not read claude credential"})
-		return
+		return none, &failure{"failed to read claude credential", "could not read claude credential", err}
 	}
 	if held == nil {
-		writeJSON(w, http.StatusOK, claudeCredentialStatusWire{
-			Held:   false,
-			Usable: false,
-		})
-		return
+		return apigen.GetClaudeCredential200(apigen.ClaudeCredentialStatus{}), nil
 	}
 
 	now := time.Now().UTC()
@@ -401,7 +402,7 @@ func (h Handler) getClaudeCredential(w http.ResponseWriter, r *http.Request) {
 	if scopes == nil {
 		scopes = []string{}
 	}
-	writeJSON(w, http.StatusOK, claudeCredentialStatusWire{
+	return apigen.GetClaudeCredential200(apigen.ClaudeCredentialStatus{
 		Held:             true,
 		Usable:           claude.Usable(&exp, held.LastRefreshError, now),
 		ExpiresAt:        &exp,
@@ -413,7 +414,7 @@ func (h Handler) getClaudeCredential(w http.ResponseWriter, r *http.Request) {
 		UpdatedAt:        &upd,
 		LastRefreshAt:    held.LastRefreshAt,
 		LastRefreshError: held.LastRefreshError,
-	})
+	}), nil
 }
 
 func (h Handler) logger() *slog.Logger {
