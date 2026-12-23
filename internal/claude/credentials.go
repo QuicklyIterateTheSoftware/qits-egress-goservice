@@ -162,7 +162,11 @@ func (c *Credentials) Renewed(ctx context.Context, sent string) *Held {
 	if c.repo == nil {
 		return nil
 	}
-	reread := c.refused.DoChan("", func() (any, error) {
+	reread := c.refused.DoChan(sent, func() (any, error) {
+		// The reread this caller just missed may have ended after its look at the copy above.
+		if cur := c.current.Load(); cur != nil && cur.AccessToken != sent {
+			return cur, nil
+		}
 		// Shared by every waiting caller, so it must not end with the first one's request.
 		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), refusedRereadTimeout)
 		defer cancel()
