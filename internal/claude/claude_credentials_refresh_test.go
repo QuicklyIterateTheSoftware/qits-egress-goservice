@@ -452,3 +452,53 @@ func TestCredentialsRunLogsLoopFailures(t *testing.T) {
 	cancel()
 	<-done
 }
+
+func TestCredentialsRenewed(t *testing.T) {
+	ctx := context.Background()
+	repo := store.NewRepository(testkit.Database(t))
+	log := &refresherLog{}
+	c := refresherReplica(repo, "http://unused", log)
+	refresherHold(t, repo, time.Now().Add(8*time.Hour))
+	if err := c.Reload(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if h := c.Renewed(ctx, refresherOldAccess); h != nil {
+		t.Fatal("an unchanged token is not renewed")
+	}
+	if err := repo.ReplaceClaudeCredential(ctx, store.ClaudeLogin{
+		AccessToken: refresherNewAccess, RefreshToken: refresherNewRefresh, ExpiresAt: time.Now().Add(8 * time.Hour), Source: "t",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	gone, cancel := context.WithCancel(ctx)
+	cancel()
+	if h := c.Renewed(gone, refresherOldAccess); h != nil && h.AccessToken != refresherNewAccess {
+		t.Fatal("a caller that left got another login")
+	}
+	if h := c.Renewed(ctx, refresherOldAccess); h == nil || h.AccessToken != refresherNewAccess || c.Current() != h {
+		t.Fatal("the new login is returned and held")
+	}
+	if err := repo.ClearClaudeCredential(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if h := c.Renewed(ctx, refresherNewAccess); h != nil || c.Current() != nil {
+		t.Fatal("a deleted login is not renewed")
+	}
+	if h := claude.NewCredentials(claude.Options{}).Renewed(ctx, "x"); h != nil {
+		t.Fatal("no repo: nothing to renew")
+	}
+
+	broken := refresherReplica(refresherBrokenRepo(t), "http://unused", log)
+	if h := broken.Renewed(ctx, refresherOldAccess); h != nil {
+		t.Fatal("a failed reread renews nothing")
+	}
+	out := log.String()
+	if !strings.Contains(out, "claude credential reread after a 401 failed") {
+		t.Fatalf("no warning: %q", out)
+	}
+	for _, leak := range []string{refresherOldAccess, refresherNewAccess, refresherOldRefresh, refresherNewRefresh} {
+		if strings.Contains(out, leak) {
+			t.Fatal("log leaked a token")
+		}
+	}
+}

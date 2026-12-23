@@ -38,6 +38,14 @@ FROM egress_claude_credential
 WHERE id = $1
 FOR UPDATE;
 
+-- name: GetClaudeCredentialForShare :one
+SELECT id, access_token, refresh_token, expires_at, refresh_expires_at,
+       scopes, subscription_type, rate_limit_tier, source,
+       updated_at, last_refresh_at, last_refresh_error
+FROM egress_claude_credential
+WHERE id = $1
+FOR SHARE;
+
 -- name: AdoptClaudeCredential :execrows
 INSERT INTO egress_claude_credential (
     id, access_token, refresh_token, expires_at, refresh_expires_at,

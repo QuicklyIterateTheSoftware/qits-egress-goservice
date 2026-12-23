@@ -6,6 +6,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"golang.org/x/sync/singleflight"
+
 	"qits.wohlben.eu/qits-egress-goservice/internal/store"
 )
 
@@ -56,6 +58,7 @@ type Credentials struct {
 	current    atomic.Pointer[Held]
 	refreshing atomic.Bool
 	rereading  atomic.Bool
+	refused    singleflight.Group
 }
 
 // Options configures Credentials.
@@ -124,18 +127,64 @@ func (c *Credentials) Reload(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	c.adopt(row)
+	return nil
+}
+
+// adopt makes row the in-memory copy and returns it (nil when no row is stored).
+func (c *Credentials) adopt(row *store.ClaudeCredential) *Held {
 	if row == nil {
 		c.current.Store(nil)
 		return nil
 	}
-	c.current.Store(&Held{
+	held := &Held{
 		AccessToken:      row.AccessToken,
 		RefreshToken:     row.RefreshToken,
 		Scopes:           row.Scopes,
 		ExpiresAt:        row.ExpiresAt,
 		LastRefreshError: row.LastRefreshError,
+	}
+	c.current.Store(held)
+	return held
+}
+
+// refusedRereadTimeout bounds the reread after a 401, including the wait for a refresh that is
+// running in either replica.
+const refusedRereadTimeout = 5 * time.Second
+
+// Renewed returns the login that replaced sent, the access token an upstream just refused, or nil
+// when the stored login still carries sent (or cannot be read). Callers refused at the same time
+// share one reread, and a reread waits for a running refresh to be stored.
+func (c *Credentials) Renewed(ctx context.Context, sent string) *Held {
+	if cur := c.current.Load(); cur != nil && cur.AccessToken != sent {
+		return cur
+	}
+	if c.repo == nil {
+		return nil
+	}
+	reread := c.refused.DoChan("", func() (any, error) {
+		// Shared by every waiting caller, so it must not end with the first one's request.
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), refusedRereadTimeout)
+		defer cancel()
+		row, err := c.repo.SettledClaudeCredential(rctx)
+		if err != nil {
+			c.log.Warn("claude credential reread after a 401 failed", "error", err)
+			return (*Held)(nil), err
+		}
+		held := c.adopt(row)
+		c.log.Info("claude credential reread after a 401", "changed", held != nil && held.AccessToken != sent)
+		return held, nil
 	})
-	return nil
+	select {
+	case <-ctx.Done():
+		return nil
+	case res := <-reread:
+		held, _ := res.Val.(*Held)
+		if res.Err != nil || held == nil || held.AccessToken == sent {
+			return nil
+		}
+		return held
+	}
 }
 
 // RefreshUnstored refreshes a candidate login before storing it (outside any row lock).

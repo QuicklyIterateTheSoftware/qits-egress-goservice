@@ -205,9 +205,20 @@ func (r *Repository) ClearGrantTable(ctx context.Context) error {
 
 // HeldClaudeCredential returns the stored Claude login, or nil when none is held.
 func (r *Repository) HeldClaudeCredential(ctx context.Context) (*ClaudeCredential, error) {
+	return r.readClaudeCredential(ctx, r.q.GetClaudeCredential)
+}
+
+// SettledClaudeCredential is HeldClaudeCredential, but waits for a refresh that is running:
+// RefreshClaudeCredential holds the row's lock from before its token call until it has stored
+// the outcome.
+func (r *Repository) SettledClaudeCredential(ctx context.Context) (*ClaudeCredential, error) {
+	return r.readClaudeCredential(ctx, r.q.GetClaudeCredentialForShare)
+}
+
+func (r *Repository) readClaudeCredential(ctx context.Context, read func(context.Context, int16) (EgressClaudeCredential, error)) (*ClaudeCredential, error) {
 	var out *ClaudeCredential
 	err := db.Retry(ctx, func(ctx context.Context) error {
-		row, err := r.q.GetClaudeCredential(ctx, ClaudeCredentialRowID)
+		row, err := read(ctx, ClaudeCredentialRowID)
 		if errors.Is(err, pgx.ErrNoRows) {
 			out = nil
 			return nil

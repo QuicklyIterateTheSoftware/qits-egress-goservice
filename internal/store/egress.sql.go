@@ -99,6 +99,35 @@ func (q *Queries) GetClaudeCredential(ctx context.Context, id int16) (EgressClau
 	return i, err
 }
 
+const getClaudeCredentialForShare = `-- name: GetClaudeCredentialForShare :one
+SELECT id, access_token, refresh_token, expires_at, refresh_expires_at,
+       scopes, subscription_type, rate_limit_tier, source,
+       updated_at, last_refresh_at, last_refresh_error
+FROM egress_claude_credential
+WHERE id = $1
+FOR SHARE
+`
+
+func (q *Queries) GetClaudeCredentialForShare(ctx context.Context, id int16) (EgressClaudeCredential, error) {
+	row := q.db.QueryRow(ctx, getClaudeCredentialForShare, id)
+	var i EgressClaudeCredential
+	err := row.Scan(
+		&i.ID,
+		&i.AccessToken,
+		&i.RefreshToken,
+		&i.ExpiresAt,
+		&i.RefreshExpiresAt,
+		&i.Scopes,
+		&i.SubscriptionType,
+		&i.RateLimitTier,
+		&i.Source,
+		&i.UpdatedAt,
+		&i.LastRefreshAt,
+		&i.LastRefreshError,
+	)
+	return i, err
+}
+
 const getClaudeCredentialForUpdate = `-- name: GetClaudeCredentialForUpdate :one
 SELECT id, access_token, refresh_token, expires_at, refresh_expires_at,
        scopes, subscription_type, rate_limit_tier, source,
