@@ -109,7 +109,7 @@ func NewIdp(t testing.TB) *Idp {
 		jwtTok, ok := idp.opaqueTokens[body.Token]
 		idp.mu.Unlock()
 		if !ok {
-			w.WriteHeader(http.StatusNotFound)
+			http.Error(w, `{"error":"not_found"}`, http.StatusNotFound)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
