@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"qits.wohlben.eu/qits-egress-goservice/docs"
+	"qits.wohlben.eu/qits-egress-goservice/internal/agy"
 	"qits.wohlben.eu/qits-egress-goservice/internal/apigen"
 	"qits.wohlben.eu/qits-egress-goservice/internal/claude"
 	"qits.wohlben.eu/qits-egress-goservice/internal/grants"
@@ -47,6 +48,7 @@ type Handler struct {
 	Repo        *store.Repository
 	Grants      *grants.Index
 	ClaudeCreds *claude.Credentials
+	AgyCreds    *agy.Credentials
 	ForwardDoor http.Handler
 	Validator   *auth.Validator
 	Probes      *health.Registry
@@ -67,6 +69,7 @@ func New(h Handler) http.Handler {
 func (h Handler) Register(mux RouteMux) {
 	apigen.RegisterGrantTableResource(mux, h, h.gate, h.failed, wire)
 	apigen.RegisterClaudeCredentialResource(mux, h, h.gate, h.failed, wire)
+	apigen.RegisterAgyCredentialResource(mux, h, h.gate, h.failed, wire)
 	apigen.RegisterForwardResource(mux, h, h.gate, h.failed, wire)
 	q := http.NewServeMux()
 	if h.Probes != nil {
@@ -89,6 +92,8 @@ var roles = map[apicall.Operation][]string{
 	apigen.OpGetGrantTable:       {RoleSystem, RoleAdmin, RoleAdminAgent, RoleDeskAdmin, RoleAgent},
 	apigen.OpPutClaudeCredential: {RoleTargetRunner},
 	apigen.OpGetClaudeCredential: {RoleAgent, RoleSystem, RoleAdmin, RoleTargetRunner},
+	apigen.OpPutAgyCredential:    {RoleTargetRunner},
+	apigen.OpGetAgyCredential:    {RoleAgent, RoleSystem, RoleAdmin, RoleTargetRunner},
 }
 
 func (h Handler) gate(op apicall.Operation, next http.Handler) http.Handler {
@@ -400,6 +405,148 @@ func (h Handler) GetClaudeCredential(ctx context.Context, _ apigen.GetClaudeCred
 		Scopes:           scopes,
 		SubscriptionType: held.SubscriptionType,
 		RateLimitTier:    held.RateLimitTier,
+		Source:           &src,
+		UpdatedAt:        &upd,
+		LastRefreshAt:    held.LastRefreshAt,
+		LastRefreshError: held.LastRefreshError,
+	}), nil
+}
+
+// PutAgyCredential stores the Antigravity (AGY) login the runner hands over, refreshed first
+// when it is about to expire (qits-5265).
+func (h Handler) PutAgyCredential(ctx context.Context, call apigen.PutAgyCredentialCall) (none apigen.PutAgyCredentialAnswer, _ error) {
+	refuse := func(text string) (apigen.PutAgyCredentialAnswer, error) {
+		return apigen.PutAgyCredential400(apigen.Error{Error: text}), nil
+	}
+	if c := auth.ClaimsFrom(ctx); c != nil && !c.HasRole(RoleTargetRunner) {
+		return apigen.PutAgyCredential403(apigen.Error{Error: "only the target runner writes the agy credential"}), nil
+	}
+	mode, err := call.Mode()
+	if err != nil {
+		return refuse("mode is adopt or replace")
+	}
+	login, err := call.Body(1 << 20)
+	if err != nil {
+		return refuse("the body is the agyOauth object")
+	}
+	accessTok := strings.TrimSpace(login.AccessToken)
+	refreshTok := strings.TrimSpace(login.RefreshToken)
+	if accessTok == "" || refreshTok == "" {
+		return refuse("accessToken and refreshToken are required")
+	}
+	if accessTok == agy.Placeholder || refreshTok == agy.Placeholder {
+		return refuse("the placeholder is not a login")
+	}
+
+	runner := "-"
+	if c := auth.ClaimsFrom(ctx); c != nil && strings.TrimSpace(c.Subject) != "" {
+		runner = c.Subject
+	}
+
+	now := time.Now().UTC()
+	margin := 10 * time.Minute
+	if h.AgyCreds != nil {
+		now = h.AgyCreds.Now()
+		margin = h.AgyCreds.RefreshMargin()
+	}
+
+	overUnusable := false
+	if mode == apigen.PutAgyCredentialModeAdopt {
+		existing, err := h.Repo.HeldAgyCredential(ctx)
+		if err != nil {
+			return none, &failure{"failed to check held agy credential", "could not check agy credential", err}
+		}
+		if existing != nil {
+			exp := existing.ExpiresAt
+			if agy.Usable(&exp, existing.LastRefreshError, now) {
+				return apigen.PutAgyCredential409(apigen.CredentialHeld{Held: true}), nil
+			}
+			overUnusable = true
+		}
+	}
+
+	var expiresAt *time.Time
+	if login.ExpiresAt != nil && *login.ExpiresAt > 0 {
+		t := time.UnixMilli(*login.ExpiresAt).UTC()
+		expiresAt = &t
+	}
+
+	spent := expiresAt == nil || expiresAt.Sub(now) < margin
+	if spent {
+		if h.AgyCreds == nil {
+			return apigen.PutAgyCredential422(apigen.RefreshFailed{Error: "login cannot be refreshed", Status: nil}), nil
+		}
+		outcome := h.AgyCreds.RefreshUnstored(ctx, refreshTok)
+		if !outcome.Rotation.Succeeded() {
+			var status *int32
+			if outcome.Status != nil {
+				status = new(int32(*outcome.Status))
+			}
+			return apigen.PutAgyCredential422(apigen.RefreshFailed{Error: "login cannot be refreshed", Status: status}), nil
+		}
+		accessTok = outcome.Rotation.AccessToken
+		if outcome.Rotation.RefreshToken != nil && *outcome.Rotation.RefreshToken != "" {
+			refreshTok = *outcome.Rotation.RefreshToken
+		}
+		t := outcome.Rotation.ExpiresAt.UTC()
+		expiresAt = &t
+	}
+
+	sourcePrefix := "sign-in "
+	if mode == apigen.PutAgyCredentialModeAdopt {
+		sourcePrefix = "hand-over "
+	}
+	toStore := store.AgyLogin{
+		AccessToken:  accessTok,
+		RefreshToken: refreshTok,
+		ExpiresAt:    *expiresAt,
+		AuthMethod:   login.AuthMethod,
+		IDTokenEmail: login.IDTokenEmail,
+		Source:       sourcePrefix + runner,
+	}
+
+	if overUnusable || mode == apigen.PutAgyCredentialModeReplace {
+		if err := h.Repo.ReplaceAgyCredential(ctx, toStore); err != nil {
+			return none, &failure{"failed to store agy credential", "could not store agy credential", err}
+		}
+	} else {
+		adopted, err := h.Repo.AdoptAgyCredential(ctx, toStore)
+		if err != nil {
+			return none, &failure{"failed to adopt agy credential", "could not store agy credential", err}
+		}
+		if !adopted {
+			return apigen.PutAgyCredential409(apigen.CredentialHeld{Held: true}), nil
+		}
+	}
+
+	if h.AgyCreds != nil {
+		_ = h.AgyCreds.Reload(ctx)
+	}
+	return apigen.PutAgyCredential204(), nil
+}
+
+// GetAgyCredential says whether an Antigravity login is held, and its state; never a token.
+func (h Handler) GetAgyCredential(ctx context.Context, _ apigen.GetAgyCredentialCall) (none apigen.GetAgyCredentialAnswer, _ error) {
+	held, err := h.Repo.HeldAgyCredential(ctx)
+	if err != nil {
+		return none, &failure{"failed to read agy credential", "could not read agy credential", err}
+	}
+	if held == nil {
+		return apigen.GetAgyCredential200(apigen.AgyCredentialStatus{Held: false, Usable: false, ExpiresAt: nil, AuthMethod: nil, IDTokenEmail: nil, Source: nil, UpdatedAt: nil, LastRefreshAt: nil, LastRefreshError: nil}), nil
+	}
+	now := time.Now().UTC()
+	if h.AgyCreds != nil {
+		now = h.AgyCreds.Now()
+	}
+	exp := held.ExpiresAt.UTC()
+	upd := held.UpdatedAt.UTC()
+	src := held.Source
+	return apigen.GetAgyCredential200(apigen.AgyCredentialStatus{
+		Held:             true,
+		Usable:           agy.Usable(&exp, held.LastRefreshError, now),
+		ExpiresAt:        &exp,
+		AuthMethod:       held.AuthMethod,
+		IDTokenEmail:     held.IDTokenEmail,
 		Source:           &src,
 		UpdatedAt:        &upd,
 		LastRefreshAt:    held.LastRefreshAt,

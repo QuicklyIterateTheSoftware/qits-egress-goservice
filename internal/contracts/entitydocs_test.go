@@ -14,6 +14,7 @@ var entityDocs = entitydocs.Options{
 	Tables: map[string]entitydocs.Marking{
 		"egress_grant_table":       entitydocs.Domain("putGrantTable", "getGrantTable"),
 		"egress_claude_credential": entitydocs.Domain("putClaudeCredential", "getClaudeCredential"),
+		"egress_agy_credential":    entitydocs.Domain("putAgyCredential", "getAgyCredential"),
 	},
 }
 

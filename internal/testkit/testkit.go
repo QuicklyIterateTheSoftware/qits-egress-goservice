@@ -33,6 +33,7 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"qits.wohlben.eu/qits-egress-goservice/internal/agy"
 	"qits.wohlben.eu/qits-egress-goservice/internal/api"
 	"qits.wohlben.eu/qits-egress-goservice/internal/claude"
 	"qits.wohlben.eu/qits-egress-goservice/internal/grants"
@@ -313,9 +314,11 @@ type Options struct {
 	PlatformOrigin string
 	AllowPlainHTTP bool
 	ClaudeTokenURL string
+	AgyTokenURL    string
 	PassthroughNet proxy.PassthroughNetwork
 	UpstreamTLS    *tls.Config
 	ClaudeDialer   proxy.ClaudeDialer
+	AgyDialer      proxy.ClaudeDialer
 	WorkloadTLS    proxy.WorkloadCertProvider
 	Now            func() time.Time
 }
@@ -329,6 +332,7 @@ type Env struct {
 	CA          *TestCA
 	Grants      *grants.Index
 	ClaudeCreds *claude.Credentials
+	AgyCreds    *agy.Credentials
 	Leaves      *tlsleaf.Manager
 	Proxy       *proxy.EgressProxy
 	Handler     api.Handler
@@ -387,6 +391,34 @@ func Start(t testing.TB, opts Options) *Env {
 		Log:           log,
 	})
 
+	agyURL := opts.AgyTokenURL
+	if agyURL == "" {
+		agySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"access_token": "rotated-agy-access-token",
+				"token_type":   "Bearer",
+				"expires_in":   3600,
+			})
+		}))
+		t.Cleanup(agySrv.Close)
+		agyURL = agySrv.URL + "/token"
+	}
+	agyCreds := agy.NewCredentials(agy.Options{
+		Repo: repo,
+		Endpoint: &agy.TokenEndpoint{
+			URL:          agyURL,
+			ClientID:     "test-agy-client",
+			ClientSecret: "test-agy-secret",
+			Timeout:      5 * time.Second,
+		},
+		RefreshCheck:  time.Hour,
+		RefreshMargin: 10 * time.Minute,
+		RereadEvery:   time.Hour,
+		Now:           opts.Now,
+		Log:           log,
+	})
+
 	leafMgr := tlsleaf.NewManager(tlsleaf.ManagerOptions{
 		Issuer:        ca,
 		InlineTimeout: 5 * time.Second,
@@ -424,6 +456,8 @@ func Start(t testing.TB, opts Options) *Env {
 		Leaves:           leafMgr,
 		ClaudeHosts:      proxy.NewClaudeHosts([]string{"api.anthropic.com", "platform.claude.com", "claude.ai"}),
 		ClaudeCreds:      claudeCreds,
+		AgyHosts:         proxy.NewAgyHosts([]string{"oauth2.googleapis.com", "daily-cloudcode-pa.googleapis.com", "cloudcode-pa.googleapis.com", "aicode.googleapis.com", "www.googleapis.com"}),
+		AgyCreds:         agyCreds,
 		Passthrough:      pt,
 		Forwards:         forwards,
 		ProxyAddr:        "127.0.0.1:0",
@@ -434,6 +468,7 @@ func Start(t testing.TB, opts Options) *Env {
 		WorkloadTLS:      opts.WorkloadTLS,
 		UpstreamTLS:      opts.UpstreamTLS,
 		ClaudeDialer:     opts.ClaudeDialer,
+		AgyDialer:        opts.AgyDialer,
 		AuditLogger:      log,
 		Log:              log,
 	})
@@ -459,6 +494,7 @@ func Start(t testing.TB, opts Options) *Env {
 		Repo:        repo,
 		Grants:      grantIdx,
 		ClaudeCreds: claudeCreds,
+		AgyCreds:    agyCreds,
 		ForwardDoor: forwardDoor,
 		Validator:   validator,
 		Probes:      &probes,
@@ -482,6 +518,7 @@ func Start(t testing.TB, opts Options) *Env {
 		CA:          ca,
 		Grants:      grantIdx,
 		ClaudeCreds: claudeCreds,
+		AgyCreds:    agyCreds,
 		Leaves:      leafMgr,
 		Proxy:       egressProxy,
 		Handler:     h,

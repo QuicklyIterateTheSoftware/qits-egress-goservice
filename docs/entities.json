@@ -3,6 +3,33 @@
   "application": "qits-egress",
   "entities": [
     {
+      "entity": "qits.wohlben.eu/qits-egress-goservice/internal/store.EgressAgyCredential",
+      "table": "egress_agy_credential",
+      "marking": "domain",
+      "reason": null,
+      "projectionOf": null,
+      "knownGap": null,
+      "dtos": [],
+      "operations": [
+        {
+          "operationId": "getAgyCredential",
+          "method": "GET",
+          "path": "/egress/api/agy-credential",
+          "dto": "AgyCredentialStatus",
+          "kind": "schema",
+          "cardinality": "single"
+        },
+        {
+          "operationId": "putAgyCredential",
+          "method": "PUT",
+          "path": "/egress/api/agy-credential",
+          "dto": null,
+          "kind": null,
+          "cardinality": "single"
+        }
+      ]
+    },
+    {
       "entity": "qits.wohlben.eu/qits-egress-goservice/internal/store.EgressClaudeCredential",
       "table": "egress_claude_credential",
       "marking": "domain",

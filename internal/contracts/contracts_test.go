@@ -231,6 +231,7 @@ func TestEveryCallHasAPact(t *testing.T) {
 	contracts.Guard(t, contracts.GuardOptions{
 		Pacts: ownPacts(t),
 		Excluded: map[string]string{
+			"internal/agy.TokenEndpoint.Refresh":           "third-party Google OAuth2 token endpoint (oauth2.googleapis.com), not a qits service",
 			"internal/claude.TokenEndpoint.Refresh":        "third-party Anthropic OAuth token endpoint (platform.claude.com), not a qits service",
 			"internal/proxy.EgressProxy.roundTripAndWrite": "egress proxy forwards caller requests to third-party targets and caller-selected platform routes, not a fixed qits service contract",
 			"trust.NewAnchors":                             "qits-integrations-golib/trust has no pact kit yet; GET /certificates/api/anchors is already pacted via internal/tlsleaf.FetchAnchorsJSON",

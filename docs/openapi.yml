@@ -5,6 +5,47 @@
 openapi: 3.1.0
 components:
   schemas:
+    AgyCredentialStatus:
+      type: object
+      description: "All but held and usable are null while no login is held."
+      required: [held, usable, expiresAt, authMethod, idTokenEmail, source, updatedAt, lastRefreshAt, lastRefreshError]
+      properties:
+        held:
+          type: boolean
+        usable:
+          type: boolean
+        expiresAt:
+          type: [string, "null"]
+          format: date-time
+        authMethod:
+          type: [string, "null"]
+        idTokenEmail:
+          type: [string, "null"]
+        source:
+          type: [string, "null"]
+        updatedAt:
+          type: [string, "null"]
+          format: date-time
+        lastRefreshAt:
+          type: [string, "null"]
+          format: date-time
+        lastRefreshError:
+          type: [string, "null"]
+    AgyOauth:
+      type: object
+      required: [accessToken, refreshToken]
+      properties:
+        accessToken:
+          type: string
+        refreshToken:
+          type: string
+        expiresAt:
+          type: [integer, "null"]
+          format: int64
+        authMethod:
+          type: [string, "null"]
+        idTokenEmail:
+          type: [string, "null"]
     ClaudeAiOauth:
       type: object
       required: [accessToken, refreshToken]
@@ -207,6 +248,81 @@ components:
       openIdConnectUrl: https://idp.qits.wohlben.eu/idp/.well-known/openid-configuration
       description: Authentication
 paths:
+  /egress/api/agy-credential:
+    put:
+      summary: Hand the Antigravity login over (adopt) or replace it after a sign-in (the
+        runner only)
+      operationId: putAgyCredential
+      parameters:
+      - name: mode
+        in: query
+        required: true
+        schema:
+          type: string
+          enum: [adopt, replace]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AgyOauth"
+        required: true
+      responses:
+        "204":
+          description: Stored
+        "400":
+          description: "Not adopt or replace, a token missing, or a placeholder"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          description: Not the runner
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: "adopt, and a usable login is held already"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CredentialHeld"
+        "422":
+          description: "The expiry missing, past or within the refresh margin, and\
+            \ the refresh failed: nothing stored"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RefreshFailed"
+        "401":
+          description: Not Authorized
+      tags:
+      - Agy Credential Resource
+      security:
+      - SecurityScheme:
+        - qits:target-runner
+    get:
+      summary: "Whether an Antigravity login is held, and its state — never a token"
+      operationId: getAgyCredential
+      responses:
+        "200":
+          description: "The status, held or not"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AgyCredentialStatus"
+        "401":
+          description: Not Authorized
+        "403":
+          description: Not Allowed
+      tags:
+      - Agy Credential Resource
+      security:
+      - SecurityScheme:
+        - qits:agent
+        - qits:system
+        - qits:admin
+        - qits:target-runner
   /egress/api/claude-credential:
     put:
       summary: Hand the Claude login over (adopt) or replace it after a sign-in (the

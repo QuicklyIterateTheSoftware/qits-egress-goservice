@@ -11,6 +11,42 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const adoptAgyCredential = `-- name: AdoptAgyCredential :execrows
+INSERT INTO egress_agy_credential (
+    id, access_token, refresh_token, expires_at,
+    auth_method, id_token_email, source,
+    updated_at, last_refresh_at, last_refresh_error
+)
+VALUES ($1, $2, $3, $4, $5, $6, $7, now(), NULL, NULL)
+ON CONFLICT (id) DO NOTHING
+`
+
+type AdoptAgyCredentialParams struct {
+	ID           int16
+	AccessToken  string
+	RefreshToken string
+	ExpiresAt    pgtype.Timestamptz
+	AuthMethod   *string
+	IDTokenEmail *string
+	Source       string
+}
+
+func (q *Queries) AdoptAgyCredential(ctx context.Context, arg AdoptAgyCredentialParams) (int64, error) {
+	result, err := q.db.Exec(ctx, adoptAgyCredential,
+		arg.ID,
+		arg.AccessToken,
+		arg.RefreshToken,
+		arg.ExpiresAt,
+		arg.AuthMethod,
+		arg.IDTokenEmail,
+		arg.Source,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const adoptClaudeCredential = `-- name: AdoptClaudeCredential :execrows
 INSERT INTO egress_claude_credential (
     id, access_token, refresh_token, expires_at, refresh_expires_at,
@@ -51,6 +87,16 @@ func (q *Queries) AdoptClaudeCredential(ctx context.Context, arg AdoptClaudeCred
 	return result.RowsAffected(), nil
 }
 
+const deleteAgyCredential = `-- name: DeleteAgyCredential :exec
+DELETE FROM egress_agy_credential
+WHERE id = $1
+`
+
+func (q *Queries) DeleteAgyCredential(ctx context.Context, id int16) error {
+	_, err := q.db.Exec(ctx, deleteAgyCredential, id)
+	return err
+}
+
 const deleteClaudeCredential = `-- name: DeleteClaudeCredential :exec
 DELETE FROM egress_claude_credential
 WHERE id = $1
@@ -69,6 +115,86 @@ WHERE id = $1
 func (q *Queries) DeleteGrantTable(ctx context.Context, id string) error {
 	_, err := q.db.Exec(ctx, deleteGrantTable, id)
 	return err
+}
+
+const getAgyCredential = `-- name: GetAgyCredential :one
+SELECT id, access_token, refresh_token, expires_at,
+       auth_method, id_token_email, source,
+       updated_at, last_refresh_at, last_refresh_error
+FROM egress_agy_credential
+WHERE id = $1
+`
+
+func (q *Queries) GetAgyCredential(ctx context.Context, id int16) (EgressAgyCredential, error) {
+	row := q.db.QueryRow(ctx, getAgyCredential, id)
+	var i EgressAgyCredential
+	err := row.Scan(
+		&i.ID,
+		&i.AccessToken,
+		&i.RefreshToken,
+		&i.ExpiresAt,
+		&i.AuthMethod,
+		&i.IDTokenEmail,
+		&i.Source,
+		&i.UpdatedAt,
+		&i.LastRefreshAt,
+		&i.LastRefreshError,
+	)
+	return i, err
+}
+
+const getAgyCredentialForShare = `-- name: GetAgyCredentialForShare :one
+SELECT id, access_token, refresh_token, expires_at,
+       auth_method, id_token_email, source,
+       updated_at, last_refresh_at, last_refresh_error
+FROM egress_agy_credential
+WHERE id = $1
+FOR SHARE
+`
+
+func (q *Queries) GetAgyCredentialForShare(ctx context.Context, id int16) (EgressAgyCredential, error) {
+	row := q.db.QueryRow(ctx, getAgyCredentialForShare, id)
+	var i EgressAgyCredential
+	err := row.Scan(
+		&i.ID,
+		&i.AccessToken,
+		&i.RefreshToken,
+		&i.ExpiresAt,
+		&i.AuthMethod,
+		&i.IDTokenEmail,
+		&i.Source,
+		&i.UpdatedAt,
+		&i.LastRefreshAt,
+		&i.LastRefreshError,
+	)
+	return i, err
+}
+
+const getAgyCredentialForUpdate = `-- name: GetAgyCredentialForUpdate :one
+SELECT id, access_token, refresh_token, expires_at,
+       auth_method, id_token_email, source,
+       updated_at, last_refresh_at, last_refresh_error
+FROM egress_agy_credential
+WHERE id = $1
+FOR UPDATE
+`
+
+func (q *Queries) GetAgyCredentialForUpdate(ctx context.Context, id int16) (EgressAgyCredential, error) {
+	row := q.db.QueryRow(ctx, getAgyCredentialForUpdate, id)
+	var i EgressAgyCredential
+	err := row.Scan(
+		&i.ID,
+		&i.AccessToken,
+		&i.RefreshToken,
+		&i.ExpiresAt,
+		&i.AuthMethod,
+		&i.IDTokenEmail,
+		&i.Source,
+		&i.UpdatedAt,
+		&i.LastRefreshAt,
+		&i.LastRefreshError,
+	)
+	return i, err
 }
 
 const getClaudeCredential = `-- name: GetClaudeCredential :one
@@ -197,6 +323,48 @@ func (q *Queries) GetGrantTableVersion(ctx context.Context, id string) (int64, e
 	return version, err
 }
 
+const replaceAgyCredential = `-- name: ReplaceAgyCredential :exec
+INSERT INTO egress_agy_credential (
+    id, access_token, refresh_token, expires_at,
+    auth_method, id_token_email, source,
+    updated_at, last_refresh_at, last_refresh_error
+)
+VALUES ($1, $2, $3, $4, $5, $6, $7, now(), NULL, NULL)
+ON CONFLICT (id) DO UPDATE SET
+    access_token       = EXCLUDED.access_token,
+    refresh_token      = EXCLUDED.refresh_token,
+    expires_at         = EXCLUDED.expires_at,
+    auth_method        = EXCLUDED.auth_method,
+    id_token_email     = EXCLUDED.id_token_email,
+    source             = EXCLUDED.source,
+    updated_at         = EXCLUDED.updated_at,
+    last_refresh_at    = NULL,
+    last_refresh_error = NULL
+`
+
+type ReplaceAgyCredentialParams struct {
+	ID           int16
+	AccessToken  string
+	RefreshToken string
+	ExpiresAt    pgtype.Timestamptz
+	AuthMethod   *string
+	IDTokenEmail *string
+	Source       string
+}
+
+func (q *Queries) ReplaceAgyCredential(ctx context.Context, arg ReplaceAgyCredentialParams) error {
+	_, err := q.db.Exec(ctx, replaceAgyCredential,
+		arg.ID,
+		arg.AccessToken,
+		arg.RefreshToken,
+		arg.ExpiresAt,
+		arg.AuthMethod,
+		arg.IDTokenEmail,
+		arg.Source,
+	)
+	return err
+}
+
 const replaceClaudeCredential = `-- name: ReplaceClaudeCredential :exec
 INSERT INTO egress_claude_credential (
     id, access_token, refresh_token, expires_at, refresh_expires_at,
@@ -241,6 +409,52 @@ func (q *Queries) ReplaceClaudeCredential(ctx context.Context, arg ReplaceClaude
 		arg.SubscriptionType,
 		arg.RateLimitTier,
 		arg.Source,
+	)
+	return err
+}
+
+const updateAgyCredentialRefreshError = `-- name: UpdateAgyCredentialRefreshError :exec
+UPDATE egress_agy_credential
+SET last_refresh_error = $2
+WHERE id = $1
+`
+
+type UpdateAgyCredentialRefreshErrorParams struct {
+	ID               int16
+	LastRefreshError *string
+}
+
+func (q *Queries) UpdateAgyCredentialRefreshError(ctx context.Context, arg UpdateAgyCredentialRefreshErrorParams) error {
+	_, err := q.db.Exec(ctx, updateAgyCredentialRefreshError, arg.ID, arg.LastRefreshError)
+	return err
+}
+
+const updateAgyCredentialRotated = `-- name: UpdateAgyCredentialRotated :exec
+UPDATE egress_agy_credential
+SET access_token       = $2,
+    refresh_token      = $3,
+    expires_at         = $4,
+    updated_at         = $5,
+    last_refresh_at    = $5,
+    last_refresh_error = NULL
+WHERE id = $1
+`
+
+type UpdateAgyCredentialRotatedParams struct {
+	ID           int16
+	AccessToken  string
+	RefreshToken string
+	ExpiresAt    pgtype.Timestamptz
+	UpdatedAt    pgtype.Timestamptz
+}
+
+func (q *Queries) UpdateAgyCredentialRotated(ctx context.Context, arg UpdateAgyCredentialRotatedParams) error {
+	_, err := q.db.Exec(ctx, updateAgyCredentialRotated,
+		arg.ID,
+		arg.AccessToken,
+		arg.RefreshToken,
+		arg.ExpiresAt,
+		arg.UpdatedAt,
 	)
 	return err
 }

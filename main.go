@@ -14,6 +14,7 @@ import (
 	"strings"
 	"syscall"
 
+	"qits.wohlben.eu/qits-egress-goservice/internal/agy"
 	"qits.wohlben.eu/qits-egress-goservice/internal/api"
 	"qits.wohlben.eu/qits-egress-goservice/internal/claude"
 	"qits.wohlben.eu/qits-egress-goservice/internal/config"
@@ -151,6 +152,22 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) (err error
 	})
 	claudeHosts := proxy.NewClaudeHosts(cfg.ClaudeHosts)
 
+	agyEndpoint := &agy.TokenEndpoint{
+		URL:          cfg.AgyTokenURL,
+		ClientID:     cfg.AgyClientID,
+		ClientSecret: cfg.AgyClientSecret,
+		Timeout:      cfg.AgyTimeout,
+	}
+	agyCreds := agy.NewCredentials(agy.Options{
+		Repo:          repo,
+		Endpoint:      agyEndpoint,
+		RefreshCheck:  cfg.AgyRefreshCheck,
+		RefreshMargin: cfg.AgyRefreshMargin,
+		RereadEvery:   cfg.AgyReread,
+		Log:           log,
+	})
+	agyHosts := proxy.NewAgyHosts(cfg.AgyHosts)
+
 	leafDoor := &tlsleaf.Door{
 		CertificatesURL: cfg.CertificatesURL,
 		Tokens:          tokens,
@@ -168,6 +185,7 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) (err error
 	})
 	updateWantedLeaves := func(tbl *grants.Table) {
 		wanted := append([]string(nil), claudeHosts.Hosts()...)
+		wanted = append(wanted, agyHosts.Hosts()...)
 		if tbl != nil {
 			wanted = append(wanted, tbl.HTTPSHosts()...)
 		}
@@ -216,6 +234,8 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) (err error
 		Leaves:           leafMgr,
 		ClaudeHosts:      claudeHosts,
 		ClaudeCreds:      claudeCreds,
+		AgyHosts:         agyHosts,
+		AgyCreds:         agyCreds,
 		Passthrough:      passthrough,
 		Forwards:         forwards,
 		ProxyAddr:        cfg.ProxyAddr,
@@ -234,6 +254,7 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) (err error
 	// Background sync loops (never gate readiness)
 	go grantIdx.Run(bgCtx)
 	go claudeCreds.Run(bgCtx)
+	go agyCreds.Run(bgCtx)
 	go leafMgr.Run(bgCtx)
 
 	if cfg.TLSSelfCheckEnabled {
@@ -290,8 +311,9 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) (err error
 	appHandler := api.New(api.Handler{
 		Repo:         repo,
 		Grants:       grantIdx,
-		ClaudeCreds: claudeCreds,
-		ForwardDoor: forwardDoor,
+		ClaudeCreds:  claudeCreds,
+		AgyCreds:     agyCreds,
+		ForwardDoor:  forwardDoor,
 		Validator:   validator,
 		Probes:       &probes,
 		Publisher:    cfg.GrantTablePublisher,

@@ -10,6 +10,28 @@ import (
 	"qits.wohlben.eu/qits-integrations-golib/apicall"
 )
 
+// AgyCredentialStatus: All but held and usable are null while no login is held.
+type AgyCredentialStatus struct {
+	Held             bool       `json:"held"`
+	Usable           bool       `json:"usable"`
+	ExpiresAt        *time.Time `json:"expiresAt"`
+	AuthMethod       *string    `json:"authMethod"`
+	IDTokenEmail     *string    `json:"idTokenEmail"`
+	Source           *string    `json:"source"`
+	UpdatedAt        *time.Time `json:"updatedAt"`
+	LastRefreshAt    *time.Time `json:"lastRefreshAt"`
+	LastRefreshError *string    `json:"lastRefreshError"`
+}
+
+// AgyOauth is the document's schema.
+type AgyOauth struct {
+	AccessToken  string  `json:"accessToken"`
+	RefreshToken string  `json:"refreshToken"`
+	ExpiresAt    *int64  `json:"expiresAt"`
+	AuthMethod   *string `json:"authMethod"`
+	IDTokenEmail *string `json:"idTokenEmail"`
+}
+
 // ClaudeAiOauth is the document's schema.
 type ClaudeAiOauth struct {
 	AccessToken           string   `json:"accessToken"`
@@ -121,6 +143,125 @@ type Route struct {
 	Inject          *string  `json:"inject"`
 	Methods         []string `json:"methods"`
 }
+
+// OpPutAgyCredential is the operation putAgyCredential.
+var OpPutAgyCredential = apicall.Operation{ID: "putAgyCredential", Pattern: "PUT /egress/api/agy-credential"}
+
+// PutAgyCredentialCall is a call of putAgyCredential.
+type PutAgyCredentialCall struct{ isPutAgyCredentialCall apicall.Call }
+
+// PutAgyCredentialMode is the document's schema.
+type PutAgyCredentialMode struct{ isPutAgyCredentialMode string }
+
+// The values of PutAgyCredentialMode. There are no others: the zero PutAgyCredentialMode is no value, and is not written.
+var (
+	PutAgyCredentialModeAdopt   = PutAgyCredentialMode{"adopt"}
+	PutAgyCredentialModeReplace = PutAgyCredentialMode{"replace"}
+)
+
+// ParsePutAgyCredentialMode is the PutAgyCredentialMode that s names, or an *apicall.EnumError.
+func ParsePutAgyCredentialMode(s string) (PutAgyCredentialMode, error) {
+	switch s {
+	case "adopt":
+		return PutAgyCredentialModeAdopt, nil
+	case "replace":
+		return PutAgyCredentialModeReplace, nil
+	}
+	return PutAgyCredentialMode{}, &apicall.EnumError{Enum: "PutAgyCredentialMode", Value: s}
+}
+
+// String is the value as the document writes it, "" for the zero PutAgyCredentialMode.
+func (e PutAgyCredentialMode) String() string { return e.isPutAgyCredentialMode }
+
+// IsZero reports whether e is no value.
+func (e PutAgyCredentialMode) IsZero() bool { return e == PutAgyCredentialMode{} }
+
+// MarshalText refuses the zero PutAgyCredentialMode.
+func (e PutAgyCredentialMode) MarshalText() ([]byte, error) {
+	if e.IsZero() {
+		return nil, &apicall.EnumError{Enum: "PutAgyCredentialMode"}
+	}
+	return []byte(e.isPutAgyCredentialMode), nil
+}
+
+// UnmarshalText refuses a value the document lacks.
+func (e *PutAgyCredentialMode) UnmarshalText(text []byte) (err error) {
+	*e, err = ParsePutAgyCredentialMode(string(text))
+	return err
+}
+
+// Mode is the query parameter mode.
+func (c PutAgyCredentialCall) Mode() (PutAgyCredentialMode, error) {
+	return apicall.Required(c.isPutAgyCredentialCall, "query", "mode", ParsePutAgyCredentialMode)
+}
+
+// Body is the call's body, of at most limit bytes.
+func (c PutAgyCredentialCall) Body(limit int64) (AgyOauth, error) {
+	return apicall.Body[AgyOauth](c.isPutAgyCredentialCall, limit)
+}
+
+// ContentType is the header of that name.
+func (c PutAgyCredentialCall) ContentType() string { return c.isPutAgyCredentialCall.ContentType() }
+
+// PutAgyCredentialAnswer is an answer of putAgyCredential. Only the functions below make one.
+type PutAgyCredentialAnswer struct{ isPutAgyCredentialAnswer apicall.Answer }
+
+// With is a with the header name set to value.
+func (a PutAgyCredentialAnswer) With(name, value string) PutAgyCredentialAnswer {
+	return PutAgyCredentialAnswer{a.isPutAgyCredentialAnswer.With(name, value)}
+}
+
+// PutAgyCredential204 answers 204. Stored
+func PutAgyCredential204() PutAgyCredentialAnswer { return PutAgyCredentialAnswer{apicall.Empty(204)} }
+
+// PutAgyCredential400 answers 400. Not adopt or replace, a token missing, or a placeholder
+func PutAgyCredential400(body Error) PutAgyCredentialAnswer {
+	return PutAgyCredentialAnswer{apicall.JSON(400, body)}
+}
+
+// PutAgyCredential403 answers 403. Not the runner
+func PutAgyCredential403(body Error) PutAgyCredentialAnswer {
+	return PutAgyCredentialAnswer{apicall.JSON(403, body)}
+}
+
+// PutAgyCredential409 answers 409. adopt, and a usable login is held already
+func PutAgyCredential409(body CredentialHeld) PutAgyCredentialAnswer {
+	return PutAgyCredentialAnswer{apicall.JSON(409, body)}
+}
+
+// PutAgyCredential422 answers 422. The expiry missing, past or within the refresh margin, and
+// the refresh failed: nothing stored
+func PutAgyCredential422(body RefreshFailed) PutAgyCredentialAnswer {
+	return PutAgyCredentialAnswer{apicall.JSON(422, body)}
+}
+
+// PutAgyCredential401 answers 401. Not Authorized
+func PutAgyCredential401() PutAgyCredentialAnswer { return PutAgyCredentialAnswer{apicall.Empty(401)} }
+
+// OpGetAgyCredential is the operation getAgyCredential.
+var OpGetAgyCredential = apicall.Operation{ID: "getAgyCredential", Pattern: "GET /egress/api/agy-credential"}
+
+// GetAgyCredentialCall is a call of getAgyCredential.
+type GetAgyCredentialCall struct{ isGetAgyCredentialCall apicall.Call }
+
+// GetAgyCredentialAnswer is an answer of getAgyCredential. Only the functions below make one.
+type GetAgyCredentialAnswer struct{ isGetAgyCredentialAnswer apicall.Answer }
+
+// With is a with the header name set to value.
+func (a GetAgyCredentialAnswer) With(name, value string) GetAgyCredentialAnswer {
+	return GetAgyCredentialAnswer{a.isGetAgyCredentialAnswer.With(name, value)}
+}
+
+// GetAgyCredential200 answers 200. The status, held or not
+func GetAgyCredential200(body AgyCredentialStatus) GetAgyCredentialAnswer {
+	return GetAgyCredentialAnswer{apicall.JSON(200, body)}
+}
+
+// GetAgyCredential401 answers 401. Not Authorized
+func GetAgyCredential401() GetAgyCredentialAnswer { return GetAgyCredentialAnswer{apicall.Empty(401)} }
+
+// GetAgyCredential403 answers 403. Not Allowed
+func GetAgyCredential403() GetAgyCredentialAnswer { return GetAgyCredentialAnswer{apicall.Empty(403)} }
 
 // OpPutClaudeCredential is the operation putClaudeCredential.
 var OpPutClaudeCredential = apicall.Operation{ID: "putClaudeCredential", Pattern: "PUT /egress/api/claude-credential"}
@@ -328,6 +469,29 @@ func GetGrantTable401() GetGrantTableAnswer { return GetGrantTableAnswer{apicall
 
 // OpOpenForward is the operation openForward.
 var OpOpenForward = apicall.Operation{ID: "openForward", Pattern: "GET /egress/api/forward"}
+
+// AgyCredentialResourceEndpoints are the operations of the tag Agy Credential Resource.
+type AgyCredentialResourceEndpoints interface {
+	// PutAgyCredential answers PUT /egress/api/agy-credential.
+	// Hand the Antigravity login over (adopt) or replace it after a sign-in (the runner only)
+	PutAgyCredential(ctx context.Context, call PutAgyCredentialCall) (PutAgyCredentialAnswer, error)
+	// GetAgyCredential answers GET /egress/api/agy-credential.
+	// Whether an Antigravity login is held, and its state — never a token
+	GetAgyCredential(ctx context.Context, call GetAgyCredentialCall) (GetAgyCredentialAnswer, error)
+}
+
+// RegisterAgyCredentialResource registers them on mux, each behind gate. fail is the body of a 500.
+// options, one at most, say how calls are read and answers written.
+func RegisterAgyCredentialResource(mux apicall.Mux, h AgyCredentialResourceEndpoints, gate apicall.Gate, fail apicall.Failure, options ...apicall.Options) {
+	mux.Handle(OpPutAgyCredential.Pattern, gate(OpPutAgyCredential, apicall.Handler(fail, func(ctx context.Context, c apicall.Call) (apicall.Answer, error) {
+		a, err := h.PutAgyCredential(ctx, PutAgyCredentialCall{c})
+		return a.isPutAgyCredentialAnswer, err
+	}, options...)))
+	mux.Handle(OpGetAgyCredential.Pattern, gate(OpGetAgyCredential, apicall.Handler(fail, func(ctx context.Context, c apicall.Call) (apicall.Answer, error) {
+		a, err := h.GetAgyCredential(ctx, GetAgyCredentialCall{c})
+		return a.isGetAgyCredentialAnswer, err
+	}, options...)))
+}
 
 // ClaudeCredentialResourceEndpoints are the operations of the tag Claude Credential Resource.
 type ClaudeCredentialResourceEndpoints interface {

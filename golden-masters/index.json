@@ -129,6 +129,107 @@
       ]
     },
     {
+      "name": "an agy credential is held",
+      "slug": "an-agy-credential-is-held",
+      "params": {
+        "authorization": "Bearer contract-qits-target-runner"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "getAgyCredential",
+          "method": "GET",
+          "path": "/egress/api/agy-credential",
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "status": 200,
+          "file": "an-agy-credential-is-held/getAgyCredential.json",
+          "frozen": {
+            "ids": [],
+            "instants": [
+              "$.expiresAt",
+              "$.updatedAt"
+            ],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "putAgyCredential",
+          "method": "PUT",
+          "path": "/egress/api/agy-credential?mode=adopt",
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "body": {
+            "accessToken": "contract-handed-over-agy-access-token",
+            "refreshToken": "contract-handed-over-agy-refresh-token",
+            "expiresAt": 1922356800000,
+            "authMethod": "consumer",
+            "idTokenEmail": "agent@example.test"
+          },
+          "status": 409,
+          "file": "an-agy-credential-is-held/putAgyCredential.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "no agy credential is held",
+      "slug": "no-agy-credential-is-held",
+      "params": {
+        "authorization": "Bearer contract-qits-target-runner"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "getAgyCredential",
+          "method": "GET",
+          "path": "/egress/api/agy-credential",
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "status": 200,
+          "file": "no-agy-credential-is-held/getAgyCredential.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "putAgyCredential",
+          "method": "PUT",
+          "path": "/egress/api/agy-credential?mode=adopt",
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "body": {
+            "accessToken": "contract-handed-over-agy-access-token",
+            "refreshToken": "contract-handed-over-agy-refresh-token",
+            "expiresAt": 1922356800000,
+            "authMethod": "consumer",
+            "idTokenEmail": "agent@example.test"
+          },
+          "status": 204,
+          "file": null,
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
       "name": "no claude credential is held",
       "slug": "no-claude-credential-is-held",
       "params": {

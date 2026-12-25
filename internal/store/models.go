@@ -8,6 +8,19 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+type EgressAgyCredential struct {
+	ID               int16
+	AccessToken      string
+	RefreshToken     string
+	ExpiresAt        pgtype.Timestamptz
+	AuthMethod       *string
+	IDTokenEmail     *string
+	Source           string
+	UpdatedAt        pgtype.Timestamptz
+	LastRefreshAt    pgtype.Timestamptz
+	LastRefreshError *string
+}
+
 type EgressClaudeCredential struct {
 	ID               int16
 	AccessToken      string

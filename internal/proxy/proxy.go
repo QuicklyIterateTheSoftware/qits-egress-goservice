@@ -22,6 +22,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"qits.wohlben.eu/qits-egress-goservice/internal/agy"
 	"qits.wohlben.eu/qits-egress-goservice/internal/claude"
 	"qits.wohlben.eu/qits-egress-goservice/internal/grants"
 	"qits.wohlben.eu/qits-egress-goservice/internal/identity"
@@ -46,6 +47,8 @@ type Options struct {
 	Leaves          *tlsleaf.Manager
 	ClaudeHosts     *ClaudeHosts
 	ClaudeCreds     *claude.Credentials
+	AgyHosts        *AgyHosts
+	AgyCreds        *agy.Credentials
 	Passthrough     *Passthrough
 	Forwards        *ForwardedCallers
 
@@ -59,6 +62,7 @@ type Options struct {
 	// Test seams
 	UpstreamTLS  *tls.Config
 	ClaudeDialer ClaudeDialer
+	AgyDialer    ClaudeDialer
 
 	AuditLogger *slog.Logger
 	Log         *slog.Logger
@@ -661,6 +665,12 @@ func (p *EgressProxy) handleAbsolute(call *callContext, preParsed *AbsoluteTarge
 		return
 	}
 
+	// Antigravity (AGY) hosts (https only, after granted routes, before passthrough)
+	if target.Scheme == "https" && p.opts.AgyHosts != nil && p.opts.AgyHosts.Serves(call.verdict.Principal, target.Host, target.Port) {
+		p.serveAgy(call, target)
+		return
+	}
+
 	// Passthrough (plain http only for absolute-form)
 	if target.Scheme == "http" && p.opts.Passthrough != nil && p.opts.Passthrough.Applies(call.verdict.Principal) {
 		p.servePassthroughHTTP(call, target)
@@ -742,6 +752,15 @@ func (p *EgressProxy) handleConnect(call *callContext) {
 	if p.opts.ClaudeHosts != nil && p.opts.ClaudeHosts.Serves(call.verdict.Principal, authority.Host, authority.Port) {
 		if p.opts.ClaudeCreds != nil && p.opts.ClaudeCreds.Usable() {
 			call.audit.Route("claude")
+			p.openInterceptedTunnel(call, authority, nil)
+			return
+		}
+	}
+
+	// Antigravity (AGY) hosts (only intercept when Go holds a usable login; otherwise blind passthrough).
+	if p.opts.AgyHosts != nil && p.opts.AgyHosts.Serves(call.verdict.Principal, authority.Host, authority.Port) {
+		if p.opts.AgyCreds != nil && p.opts.AgyCreds.Usable() {
+			call.audit.Route("agy")
 			p.openInterceptedTunnel(call, authority, nil)
 			return
 		}
@@ -992,6 +1011,144 @@ func (p *EgressProxy) serveClaude(call *callContext, target *AbsoluteTarget) {
 				conn, tlsCfg, ok := p.opts.ClaudeDialer(ctx, target.Host, target.Port)
 				if !ok {
 					return nil, errors.New("claude test dialer declined")
+				}
+				tc := tls.Client(conn, tlsCfg)
+				if err := tc.HandshakeContext(ctx); err != nil {
+					conn.Close()
+					return nil, err
+				}
+				return tc, nil
+			},
+		}
+	}
+
+	targetURL := fmt.Sprintf("https://%s%s", net.JoinHostPort(target.Host, strconv.Itoa(target.Port)), target.Path)
+	if target.Query != "" {
+		targetURL += "?" + target.Query
+	}
+	p.roundTripAndWrite(call, targetURL, target.Host, outHeaders, body, cl, scrubber, dropCookies, customTransport, retry)
+}
+
+func (p *EgressProxy) serveAgy(call *callContext, target *AbsoluteTarget) {
+	call.audit.Route("agy")
+	var held *agy.Held
+	if p.opts.AgyCreds != nil {
+		held = p.opts.AgyCreds.Current()
+	}
+
+	var preReadBody []byte
+	hasPreRead := false
+	if IsAgyRefreshEndpoint(call.r.Method, target.Host, target.Path) {
+		if clStr := strings.TrimSpace(call.r.Header.Get("Content-Length")); clStr != "" {
+			if cl, err := strconv.Atoi(clStr); err == nil && cl >= 0 && cl <= agyRefreshMaxBody {
+				raw, err := io.ReadAll(io.LimitReader(call.r.Body, agyRefreshMaxBody+1))
+				if err != nil {
+					call.audit.Deny("bad-body")
+					writeProxyJSON(call.w, http.StatusBadRequest, map[string]any{"error": "the request body cannot be read"})
+					call.exchange.Settle(http.StatusBadRequest)
+					return
+				}
+				if IsPlaceholderRefreshBody(call.r.Header.Get("Content-Type"), raw) {
+					if held == nil {
+						call.audit.Deny("no-agy-credential")
+						writeProxyJSON(call.w, http.StatusServiceUnavailable, map[string]any{"error": "no agy credential held"})
+						call.exchange.Settle(http.StatusServiceUnavailable)
+						return
+					}
+					call.audit.Allow().Reason("agy-refresh").UpstreamAnswered()
+					call.w.Header().Set("Content-Type", "application/json")
+					call.w.Header().Set("Cache-Control", "no-store")
+					call.w.WriteHeader(http.StatusOK)
+					_, _ = call.w.Write(SyntheticAgyRefreshJSON())
+					call.exchange.Settle(http.StatusOK)
+					return
+				}
+				preReadBody = raw
+				hasPreRead = true
+			}
+		}
+	}
+
+	placeholder := IsPlaceholderAuth(call.r.Header.Get("Authorization"))
+	if placeholder && held == nil {
+		call.audit.Deny("no-agy-credential")
+		drainAndWriteJSON(call.w, call.r, http.StatusServiceUnavailable, map[string]any{"error": "no agy credential held"})
+		call.exchange.Settle(http.StatusServiceUnavailable)
+		return
+	}
+
+	var scrubber *Scrubber
+	if held != nil {
+		scrubber = NewScrubber(held.AccessToken, held.RefreshToken)
+	}
+	injectedAccess := ""
+	if placeholder && held != nil {
+		injectedAccess = held.AccessToken
+	}
+	dropCookies := injectedAccess != ""
+	call.audit.Allow()
+
+	if IsWebSocketUpgrade(call.r) {
+		hdrs := call.r.Header.Clone()
+		upgrade := hdrs.Get("Upgrade")
+		StripClaudeInbound(hdrs)
+		StripHopByHop(hdrs)
+		if upgrade != "" {
+			hdrs.Set("Upgrade", upgrade)
+		}
+		if injectedAccess != "" {
+			hdrs.Set("Authorization", "Bearer "+injectedAccess)
+		}
+		fullPath := target.Path
+		if target.Query != "" {
+			fullPath += "?" + target.Query
+		}
+		serveWebSocketSplice(call.w, call.r, wsSpliceOptions{
+			Host:        target.Host,
+			Port:        target.Port,
+			SSL:         true,
+			Path:        fullPath,
+			Authority:   target.Host,
+			Headers:     hdrs,
+			DropCookies: dropCookies,
+			Scrubber:    scrubber,
+			TLSConfig:   p.opts.UpstreamTLS,
+			Audit:       call.audit,
+			Exchange:    call.exchange,
+		})
+		return
+	}
+
+	outHeaders := call.r.Header.Clone()
+	StripClaudeInbound(outHeaders)
+	StripHopByHop(outHeaders)
+	if injectedAccess != "" {
+		outHeaders.Set("Authorization", "Bearer "+injectedAccess)
+	}
+	if scrubber != nil {
+		outHeaders.Set("Accept-Encoding", "identity")
+	}
+
+	var body io.Reader = call.r.Body
+	cl := call.r.ContentLength
+	if hasPreRead {
+		body = bytes.NewReader(preReadBody)
+		cl = int64(len(preReadBody))
+	}
+
+	var retry *claudeRetry
+	if injectedAccess != "" {
+		retry, body = p.newAgyRetry(call.r.Method, held.AccessToken, held.RefreshToken, outHeaders, body, cl)
+	}
+
+	var customTransport *http.Transport
+	if p.opts.AgyDialer != nil {
+		customTransport = &http.Transport{
+			DisableKeepAlives: true,
+			DialTLSContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				conn, tlsCfg, ok := p.opts.AgyDialer(ctx, target.Host, target.Port)
+				if !ok {
+					return nil, errors.New("agy test dialer declined")
 				}
 				tc := tls.Client(conn, tlsCfg)
 				if err := tc.HandshakeContext(ctx); err != nil {

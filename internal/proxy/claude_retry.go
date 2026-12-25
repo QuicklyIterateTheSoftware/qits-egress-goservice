@@ -25,8 +25,9 @@ var errBodyReplayed = errors.New("the request body belongs to the second attempt
 // claudeRetry sends a Claude call a second time when its injected token was refused and the
 // stored login has changed since.
 type claudeRetry struct {
-	creds *claude.Credentials
-	sent  *claude.Held
+	renewer     func(ctx context.Context, sent string) (access, refresh string, ok bool)
+	sentAccess  string
+	sentRefresh string
 
 	bodyless bool        // nothing to replay
 	body     *replayBody // nil when bodyless, or when the body cannot be kept
@@ -38,7 +39,35 @@ type claudeRetry struct {
 // newClaudeRetry returns the retry for a call that carries sent's access token, and the body to
 // send with the first attempt.
 func (p *EgressProxy) newClaudeRetry(method string, sent *claude.Held, headers http.Header, body io.Reader, contentLength int64) (*claudeRetry, io.Reader) {
-	r := &claudeRetry{creds: p.opts.ClaudeCreds, sent: sent, headers: headers}
+	creds := p.opts.ClaudeCreds
+	return p.newTokenRetry(method, sent.AccessToken, sent.RefreshToken, func(ctx context.Context, prev string) (string, string, bool) {
+		if creds == nil {
+			return "", "", false
+		}
+		h := creds.Renewed(ctx, prev)
+		if h == nil {
+			return "", "", false
+		}
+		return h.AccessToken, h.RefreshToken, true
+	}, headers, body, contentLength)
+}
+
+func (p *EgressProxy) newAgyRetry(method string, sentAccess, sentRefresh string, headers http.Header, body io.Reader, contentLength int64) (*claudeRetry, io.Reader) {
+	creds := p.opts.AgyCreds
+	return p.newTokenRetry(method, sentAccess, sentRefresh, func(ctx context.Context, prev string) (string, string, bool) {
+		if creds == nil {
+			return "", "", false
+		}
+		h := creds.Renewed(ctx, prev)
+		if h == nil {
+			return "", "", false
+		}
+		return h.AccessToken, h.RefreshToken, true
+	}, headers, body, contentLength)
+}
+
+func (p *EgressProxy) newTokenRetry(method, sentAccess, sentRefresh string, renewer func(context.Context, string) (string, string, bool), headers http.Header, body io.Reader, contentLength int64) (*claudeRetry, io.Reader) {
+	r := &claudeRetry{renewer: renewer, sentAccess: sentAccess, sentRefresh: sentRefresh, headers: headers}
 	if contentLength == 0 || method == http.MethodGet || method == http.MethodHead {
 		r.bodyless = true
 		return r, body
@@ -53,13 +82,16 @@ func (p *EgressProxy) newClaudeRetry(method string, sent *claude.Held, headers h
 // scrubber and body.replay. The reread also happens for a body that was not kept, so that the
 // client's own retry carries the new token.
 func (r *claudeRetry) renew(ctx context.Context) bool {
-	held := r.creds.Renewed(ctx, r.sent.AccessToken)
-	if held == nil || !(r.bodyless || r.body != nil && r.body.rewind()) {
+	if r.renewer == nil {
+		return false
+	}
+	nextAccess, nextRefresh, ok := r.renewer(ctx, r.sentAccess)
+	if !ok || !(r.bodyless || r.body != nil && r.body.rewind()) {
 		return false
 	}
 	r.headers = r.headers.Clone()
-	r.headers.Set("Authorization", "Bearer "+held.AccessToken)
-	r.scrubber = NewScrubber(held.AccessToken, held.RefreshToken, r.sent.AccessToken, r.sent.RefreshToken)
+	r.headers.Set("Authorization", "Bearer "+nextAccess)
+	r.scrubber = NewScrubber(nextAccess, nextRefresh, r.sentAccess, r.sentRefresh)
 	return true
 }
 

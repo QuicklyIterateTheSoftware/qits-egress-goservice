@@ -16,6 +16,8 @@ const (
 	stateNoGrantTableHeld  = "no grant table is held"
 	stateClaudeHeld        = "a claude credential is held"
 	stateNoClaudeHeld      = "no claude credential is held"
+	stateAgyHeld           = "an agy credential is held"
+	stateNoAgyHeld         = "no agy credential is held"
 	contractGrantVersion   = int64(1764061200000)
 	contractGrantVersionS  = "1764061200000"
 )
@@ -39,6 +41,10 @@ func (s *states) reset() {
 		s.t.Fatal(err)
 	}
 	s.env.ClaudeCreds.Clear()
+	if err := s.env.Repo.ClearAgyCredential(ctx); err != nil {
+		s.t.Fatal(err)
+	}
+	s.env.AgyCreds.Clear()
 }
 
 func (s *states) publisherAuth() string {
@@ -109,6 +115,25 @@ func (s *states) seedClaudeCredential() {
 	}
 }
 
+func (s *states) seedAgyCredential() {
+	authMethod := "consumer"
+	email := "agent@example.test"
+	exp := time.Date(2030, 12, 1, 12, 0, 0, 0, time.UTC)
+	if err := s.env.Repo.ReplaceAgyCredential(context.Background(), store.AgyLogin{
+		AccessToken:  "contract-held-agy-access-token",
+		RefreshToken: "contract-held-agy-refresh-token",
+		ExpiresAt:    exp,
+		AuthMethod:   &authMethod,
+		IDTokenEmail: &email,
+		Source:       "hand-over contract-target-runner",
+	}); err != nil {
+		s.t.Fatal(err)
+	}
+	if err := s.env.AgyCreds.Reload(context.Background()); err != nil {
+		s.t.Fatal(err)
+	}
+}
+
 func (s *states) handlers() map[string]func() stateResult {
 	return map[string]func() stateResult{
 		stateGrantTableHeld: func() stateResult {
@@ -131,6 +156,17 @@ func (s *states) handlers() map[string]func() stateResult {
 			}}
 		},
 		stateNoClaudeHeld: func() stateResult {
+			return stateResult{params: map[string]any{
+				"authorization": s.runnerAuth(),
+			}}
+		},
+		stateAgyHeld: func() stateResult {
+			s.seedAgyCredential()
+			return stateResult{params: map[string]any{
+				"authorization": s.runnerAuth(),
+			}}
+		},
+		stateNoAgyHeld: func() stateResult {
 			return stateResult{params: map[string]any{
 				"authorization": s.runnerAuth(),
 			}}

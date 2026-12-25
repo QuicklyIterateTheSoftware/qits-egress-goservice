@@ -77,6 +77,16 @@ type Config struct {
 	ClaudeReread        time.Duration
 	ClaudeTimeout       time.Duration
 
+	// Antigravity (AGY) hosts & credential refresh (qits-5265)
+	AgyHosts         []string
+	AgyTokenURL      string
+	AgyClientID      string
+	AgyClientSecret  string
+	AgyRefreshCheck  time.Duration
+	AgyRefreshMargin time.Duration
+	AgyReread        time.Duration
+	AgyTimeout       time.Duration
+
 	// Shutdown
 	ShutdownDelay   time.Duration
 	ShutdownTimeout time.Duration
@@ -188,6 +198,17 @@ func Load() (Config, error) {
 		}
 	}
 
+	agyHostsRaw := getEnv("QITS_EGRESS_AGY_HOSTS", "oauth2.googleapis.com,daily-cloudcode-pa.googleapis.com,cloudcode-pa.googleapis.com,aicode.googleapis.com,www.googleapis.com")
+	var agyHosts []string
+	for _, h := range strings.Split(agyHostsRaw, ",") {
+		h = strings.ToLower(strings.TrimSpace(h))
+		if h != "" {
+			agyHosts = append(agyHosts, h)
+		}
+	}
+	agyClientID := getEnv("QITS_EGRESS_AGY_CLIENT_ID", os.Getenv("QITS_EGRESS_SECRET_AGY_CLIENT_ID"))
+	agyClientSecret := getEnv("QITS_EGRESS_AGY_CLIENT_SECRET", os.Getenv("QITS_EGRESS_SECRET_AGY_CLIENT_SECRET"))
+
 	cfg := Config{
 		Domain:          domain,
 		Environment:     env,
@@ -245,6 +266,15 @@ func Load() (Config, error) {
 		ClaudeRefreshMargin: dur("QITS_EGRESS_CLAUDE_REFRESH_MARGIN", 60*time.Minute),
 		ClaudeReread:        dur("QITS_EGRESS_CLAUDE_REREAD", 30*time.Second),
 		ClaudeTimeout:       dur("QITS_EGRESS_CLAUDE_TIMEOUT", 30*time.Second),
+
+		AgyHosts:         agyHosts,
+		AgyTokenURL:      getEnv("QITS_EGRESS_AGY_TOKEN_URL", "https://oauth2.googleapis.com/token"),
+		AgyClientID:      strings.TrimSpace(agyClientID),
+		AgyClientSecret:  strings.TrimSpace(agyClientSecret),
+		AgyRefreshCheck:  dur("QITS_EGRESS_AGY_REFRESH_CHECK", 2*time.Minute),
+		AgyRefreshMargin: dur("QITS_EGRESS_AGY_REFRESH_MARGIN", 10*time.Minute),
+		AgyReread:        dur("QITS_EGRESS_AGY_REREAD", 30*time.Second),
+		AgyTimeout:       dur("QITS_EGRESS_AGY_TIMEOUT", 30*time.Second),
 
 		ShutdownDelay:   dur("QITS_EGRESS_SHUTDOWN_DELAY", 10*time.Second),
 		ShutdownTimeout: dur("QITS_EGRESS_SHUTDOWN_TIMEOUT", 5*time.Minute),

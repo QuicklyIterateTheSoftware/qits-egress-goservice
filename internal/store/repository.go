@@ -17,6 +17,8 @@ const (
 	GrantTableRowID = "egress"
 	// ClaudeCredentialRowID is the singleton primary key in egress_claude_credential.
 	ClaudeCredentialRowID int16 = 1
+	// AgyCredentialRowID is the singleton primary key in egress_agy_credential.
+	AgyCredentialRowID int16 = 1
 )
 
 // StoreOutcome is the result of a conditional grant-table upsert.
@@ -77,6 +79,39 @@ type ClaudeLogin struct {
 // String never prints tokens.
 func (l ClaudeLogin) String() string {
 	return fmt.Sprintf("ClaudeLogin[expiresAt=%s, source=%s]", l.ExpiresAt.UTC().Format(time.RFC3339), l.Source)
+}
+
+// AgyCredential is the held Antigravity (AGY) OAuth login. Its String method omits tokens.
+type AgyCredential struct {
+	AccessToken      string
+	RefreshToken     string
+	ExpiresAt        time.Time
+	AuthMethod       *string
+	IDTokenEmail     *string
+	Source           string
+	UpdatedAt        time.Time
+	LastRefreshAt    *time.Time
+	LastRefreshError *string
+}
+
+// String never prints tokens.
+func (c AgyCredential) String() string {
+	return fmt.Sprintf("AgyCredential[expiresAt=%s, source=%s]", c.ExpiresAt.UTC().Format(time.RFC3339), c.Source)
+}
+
+// AgyLogin is the input to Adopt/Replace. Its String method omits tokens.
+type AgyLogin struct {
+	AccessToken  string
+	RefreshToken string
+	ExpiresAt    time.Time
+	AuthMethod   *string
+	IDTokenEmail *string
+	Source       string
+}
+
+// String never prints tokens.
+func (l AgyLogin) String() string {
+	return fmt.Sprintf("AgyLogin[expiresAt=%s, source=%s]", l.ExpiresAt.UTC().Format(time.RFC3339), l.Source)
 }
 
 // Rotation is the result of calling the Claude OAuth token refresh endpoint.
@@ -362,6 +397,168 @@ func (r *Repository) ClearClaudeCredential(ctx context.Context) error {
 	return db.Retry(ctx, func(ctx context.Context) error {
 		return r.q.DeleteClaudeCredential(ctx, ClaudeCredentialRowID)
 	})
+}
+
+// HeldAgyCredential returns the stored AGY login, or nil when none is held.
+func (r *Repository) HeldAgyCredential(ctx context.Context) (*AgyCredential, error) {
+	return r.readAgyCredential(ctx, r.q.GetAgyCredential)
+}
+
+// SettledAgyCredential is HeldAgyCredential, waiting for any in-progress refresh transaction.
+func (r *Repository) SettledAgyCredential(ctx context.Context) (*AgyCredential, error) {
+	return r.readAgyCredential(ctx, r.q.GetAgyCredentialForShare)
+}
+
+func (r *Repository) readAgyCredential(ctx context.Context, read func(context.Context, int16) (EgressAgyCredential, error)) (*AgyCredential, error) {
+	var out *AgyCredential
+	err := db.Retry(ctx, func(ctx context.Context) error {
+		row, err := read(ctx, AgyCredentialRowID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			out = nil
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		c := toAgyCredential(row)
+		out = &c
+		return nil
+	})
+	return out, err
+}
+
+// AdoptAgyCredential inserts the AGY login only if no row exists yet.
+func (r *Repository) AdoptAgyCredential(ctx context.Context, login AgyLogin) (bool, error) {
+	var adopted bool
+	err := db.Retry(ctx, func(ctx context.Context) error {
+		n, err := r.q.AdoptAgyCredential(ctx, AdoptAgyCredentialParams{
+			ID:           AgyCredentialRowID,
+			AccessToken:  login.AccessToken,
+			RefreshToken: login.RefreshToken,
+			ExpiresAt:    ts(login.ExpiresAt),
+			AuthMethod:   login.AuthMethod,
+			IDTokenEmail: login.IDTokenEmail,
+			Source:       login.Source,
+		})
+		if err != nil {
+			return err
+		}
+		adopted = n > 0
+		return nil
+	})
+	return adopted, err
+}
+
+// ReplaceAgyCredential inserts or unconditionally overwrites the held AGY login.
+func (r *Repository) ReplaceAgyCredential(ctx context.Context, login AgyLogin) error {
+	return db.Retry(ctx, func(ctx context.Context) error {
+		return r.q.ReplaceAgyCredential(ctx, ReplaceAgyCredentialParams{
+			ID:           AgyCredentialRowID,
+			AccessToken:  login.AccessToken,
+			RefreshToken: login.RefreshToken,
+			ExpiresAt:    ts(login.ExpiresAt),
+			AuthMethod:   login.AuthMethod,
+			IDTokenEmail: login.IDTokenEmail,
+			Source:       login.Source,
+		})
+	})
+}
+
+// RefreshAgyCredential refreshes the held AGY login inside ONE transaction holding SELECT ... FOR UPDATE.
+func (r *Repository) RefreshAgyCredential(
+	ctx context.Context,
+	margin time.Duration,
+	now time.Time,
+	call func(held AgyCredential) Rotation,
+) (RefreshResult, *AgyCredential, error) {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return RefreshNotHeld, nil, err
+	}
+	defer tx.Rollback(ctx)
+
+	qtx := r.q.WithTx(tx)
+	row, err := qtx.GetAgyCredentialForUpdate(ctx, AgyCredentialRowID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return RefreshNotHeld, nil, tx.Commit(ctx)
+	}
+	if err != nil {
+		return RefreshNotHeld, nil, err
+	}
+	held := toAgyCredential(row)
+	if held.ExpiresAt.Sub(now) >= margin {
+		return RefreshNotDue, &held, tx.Commit(ctx)
+	}
+
+	rot := call(held)
+	if !rot.Succeeded() {
+		reason := rot.Error
+		if reason == "" {
+			reason = "no answer"
+		}
+		if err := qtx.UpdateAgyCredentialRefreshError(ctx, UpdateAgyCredentialRefreshErrorParams{
+			ID:               AgyCredentialRowID,
+			LastRefreshError: &reason,
+		}); err != nil {
+			return RefreshFailed, &held, err
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return RefreshFailed, &held, err
+		}
+		held.LastRefreshError = &reason
+		return RefreshFailed, &held, nil
+	}
+
+	nextRefresh := held.RefreshToken
+	if rot.RefreshToken != nil && *rot.RefreshToken != "" {
+		nextRefresh = *rot.RefreshToken
+	}
+	if err := qtx.UpdateAgyCredentialRotated(ctx, UpdateAgyCredentialRotatedParams{
+		ID:           AgyCredentialRowID,
+		AccessToken:  rot.AccessToken,
+		RefreshToken: nextRefresh,
+		ExpiresAt:    ts(rot.ExpiresAt),
+		UpdatedAt:    ts(now),
+	}); err != nil {
+		return RefreshFailed, &held, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return RefreshFailed, &held, err
+	}
+	held.AccessToken = rot.AccessToken
+	held.RefreshToken = nextRefresh
+	held.ExpiresAt = rot.ExpiresAt
+	held.UpdatedAt = now
+	t := now
+	held.LastRefreshAt = &t
+	held.LastRefreshError = nil
+	return RefreshRotated, &held, nil
+}
+
+// ClearAgyCredential deletes the singleton AGY credential row (tests/provider states).
+func (r *Repository) ClearAgyCredential(ctx context.Context) error {
+	return db.Retry(ctx, func(ctx context.Context) error {
+		return r.q.DeleteAgyCredential(ctx, AgyCredentialRowID)
+	})
+}
+
+func toAgyCredential(row EgressAgyCredential) AgyCredential {
+	var lastRef *time.Time
+	if row.LastRefreshAt.Valid {
+		t := row.LastRefreshAt.Time.UTC()
+		lastRef = &t
+	}
+	return AgyCredential{
+		AccessToken:      row.AccessToken,
+		RefreshToken:     row.RefreshToken,
+		ExpiresAt:        row.ExpiresAt.Time.UTC(),
+		AuthMethod:       row.AuthMethod,
+		IDTokenEmail:     row.IDTokenEmail,
+		Source:           row.Source,
+		UpdatedAt:        row.UpdatedAt.Time.UTC(),
+		LastRefreshAt:    lastRef,
+		LastRefreshError: row.LastRefreshError,
+	}
 }
 
 func toClaudeCredential(row EgressClaudeCredential) ClaudeCredential {

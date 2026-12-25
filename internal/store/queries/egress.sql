@@ -95,3 +95,72 @@ WHERE id = $1;
 -- name: DeleteClaudeCredential :exec
 DELETE FROM egress_claude_credential
 WHERE id = $1;
+
+-- name: GetAgyCredential :one
+SELECT id, access_token, refresh_token, expires_at,
+       auth_method, id_token_email, source,
+       updated_at, last_refresh_at, last_refresh_error
+FROM egress_agy_credential
+WHERE id = $1;
+
+-- name: GetAgyCredentialForUpdate :one
+SELECT id, access_token, refresh_token, expires_at,
+       auth_method, id_token_email, source,
+       updated_at, last_refresh_at, last_refresh_error
+FROM egress_agy_credential
+WHERE id = $1
+FOR UPDATE;
+
+-- name: GetAgyCredentialForShare :one
+SELECT id, access_token, refresh_token, expires_at,
+       auth_method, id_token_email, source,
+       updated_at, last_refresh_at, last_refresh_error
+FROM egress_agy_credential
+WHERE id = $1
+FOR SHARE;
+
+-- name: AdoptAgyCredential :execrows
+INSERT INTO egress_agy_credential (
+    id, access_token, refresh_token, expires_at,
+    auth_method, id_token_email, source,
+    updated_at, last_refresh_at, last_refresh_error
+)
+VALUES ($1, $2, $3, $4, $5, $6, $7, now(), NULL, NULL)
+ON CONFLICT (id) DO NOTHING;
+
+-- name: ReplaceAgyCredential :exec
+INSERT INTO egress_agy_credential (
+    id, access_token, refresh_token, expires_at,
+    auth_method, id_token_email, source,
+    updated_at, last_refresh_at, last_refresh_error
+)
+VALUES ($1, $2, $3, $4, $5, $6, $7, now(), NULL, NULL)
+ON CONFLICT (id) DO UPDATE SET
+    access_token       = EXCLUDED.access_token,
+    refresh_token      = EXCLUDED.refresh_token,
+    expires_at         = EXCLUDED.expires_at,
+    auth_method        = EXCLUDED.auth_method,
+    id_token_email     = EXCLUDED.id_token_email,
+    source             = EXCLUDED.source,
+    updated_at         = EXCLUDED.updated_at,
+    last_refresh_at    = NULL,
+    last_refresh_error = NULL;
+
+-- name: UpdateAgyCredentialRotated :exec
+UPDATE egress_agy_credential
+SET access_token       = $2,
+    refresh_token      = $3,
+    expires_at         = $4,
+    updated_at         = $5,
+    last_refresh_at    = $5,
+    last_refresh_error = NULL
+WHERE id = $1;
+
+-- name: UpdateAgyCredentialRefreshError :exec
+UPDATE egress_agy_credential
+SET last_refresh_error = $2
+WHERE id = $1;
+
+-- name: DeleteAgyCredential :exec
+DELETE FROM egress_agy_credential
+WHERE id = $1;
