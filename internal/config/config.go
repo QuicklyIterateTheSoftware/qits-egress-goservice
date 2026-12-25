@@ -10,6 +10,11 @@ import (
 	"time"
 )
 
+// DefaultAgyHosts are the hosts Antigravity sends its login to. jetski-webchannel is its Remote
+// Control (qits-5327).
+const DefaultAgyHosts = "oauth2.googleapis.com,daily-cloudcode-pa.googleapis.com,cloudcode-pa.googleapis.com," +
+	"aicode.googleapis.com,www.googleapis.com,jetski-webchannel.googleapis.com"
+
 // Config holds every runtime setting of qits-egress-goservice.
 type Config struct {
 	Domain          string
@@ -198,7 +203,7 @@ func Load() (Config, error) {
 		}
 	}
 
-	agyHostsRaw := getEnv("QITS_EGRESS_AGY_HOSTS", "oauth2.googleapis.com,daily-cloudcode-pa.googleapis.com,cloudcode-pa.googleapis.com,aicode.googleapis.com,www.googleapis.com")
+	agyHostsRaw := getEnv("QITS_EGRESS_AGY_HOSTS", DefaultAgyHosts)
 	var agyHosts []string
 	for _, h := range strings.Split(agyHostsRaw, ",") {
 		h = strings.ToLower(strings.TrimSpace(h))

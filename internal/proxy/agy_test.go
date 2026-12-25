@@ -136,3 +136,64 @@ func TestAgyInterceptionRewritesPlaceholderAndSyntheticRefresh(t *testing.T) {
 		t.Fatalf("unexpected synthetic refresh body: %s", string(rBody))
 	}
 }
+
+// Antigravity's Remote Control holds a long poll open on a host of its own.
+func TestAgyRemoteControlStreamsWithTheHeldLogin(t *testing.T) {
+	const heldAccess = "agy-real-access-xyz987"
+	release := make(chan struct{})
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+heldAccess {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		w.(http.Flusher).Flush()
+		for range 2 {
+			<-release
+			_, _ = io.WriteString(w, "chunk")
+			w.(http.Flusher).Flush()
+		}
+	}))
+	defer upstream.Close()
+	defer close(release)
+	env := testkit.Start(t, testkit.Options{AgyDialer: func(ctx context.Context, _ string, _ int) (net.Conn, *tls.Config, bool) {
+		conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", strings.TrimPrefix(upstream.URL, "https://"))
+		return conn, &tls.Config{InsecureSkipVerify: true}, err == nil
+	}})
+	if err := env.Repo.ReplaceAgyCredential(context.Background(), store.AgyLogin{
+		AccessToken: heldAccess, RefreshToken: "agy-real-refresh-abc654", ExpiresAt: time.Now().Add(time.Hour), Source: "test",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.AgyCreds.Reload(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	const host = "jetski-webchannel.googleapis.com"
+	conn, err := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", env.Proxy.ProxyPort()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+	token := env.Idp.Mint(t, []string{"qits:agent"}, map[string]any{"sub": "agent-1", "agent": "agent-1", "project": "qits"})
+	fmt.Fprintf(conn, "CONNECT %s:443 HTTP/1.1\r\nHost: %s:443\r\nProxy-Authorization: Bearer %s\r\n\r\n", host, host, token)
+	if resp, err := http.ReadResponse(bufio.NewReader(conn), &http.Request{Method: http.MethodConnect}); err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("CONNECT: %v %v", resp, err)
+	}
+	roots := x509.NewCertPool()
+	roots.AppendCertsFromPEM(env.CA.CertPEM)
+	tunnel := tls.Client(conn, &tls.Config{ServerName: host, RootCAs: roots})
+	fmt.Fprintf(tunnel, "GET /v1internal:connectInstanceV2?TYPE=xmlhttp HTTP/1.1\r\nHost: %s\r\nAuthorization: Bearer %s\r\n\r\n", host, agy.Placeholder)
+	// The headers come while the upstream still holds the body, then each piece as it is written.
+	resp, err := http.ReadResponse(bufio.NewReader(tunnel), &http.Request{Method: http.MethodGet})
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("%v %v", resp, err)
+	}
+	for range 2 {
+		release <- struct{}{}
+		piece := make([]byte, 5)
+		if _, err := io.ReadFull(resp.Body, piece); err != nil || string(piece) != "chunk" {
+			t.Fatalf("%q %v", piece, err)
+		}
+	}
+}

@@ -1393,6 +1393,10 @@ func (p *EgressProxy) roundTripAndWrite(
 	call.w.WriteHeader(resp.StatusCode)
 
 	if hasBody {
+		// A long poll answers its headers long before the first byte of its body.
+		if flusher, ok := call.w.(http.Flusher); ok && resp.ContentLength < 0 {
+			flusher.Flush()
+		}
 		if scrubber != nil {
 			_, _ = ScrubCopy(call.w, resp.Body, scrubber)
 		} else {

@@ -36,6 +36,7 @@ import (
 	"qits.wohlben.eu/qits-egress-goservice/internal/agy"
 	"qits.wohlben.eu/qits-egress-goservice/internal/api"
 	"qits.wohlben.eu/qits-egress-goservice/internal/claude"
+	"qits.wohlben.eu/qits-egress-goservice/internal/config"
 	"qits.wohlben.eu/qits-egress-goservice/internal/grants"
 	"qits.wohlben.eu/qits-egress-goservice/internal/identity"
 	"qits.wohlben.eu/qits-egress-goservice/internal/ingress"
@@ -456,7 +457,7 @@ func Start(t testing.TB, opts Options) *Env {
 		Leaves:           leafMgr,
 		ClaudeHosts:      proxy.NewClaudeHosts([]string{"api.anthropic.com", "platform.claude.com", "claude.ai"}),
 		ClaudeCreds:      claudeCreds,
-		AgyHosts:         proxy.NewAgyHosts([]string{"oauth2.googleapis.com", "daily-cloudcode-pa.googleapis.com", "cloudcode-pa.googleapis.com", "aicode.googleapis.com", "www.googleapis.com"}),
+		AgyHosts:         proxy.NewAgyHosts(strings.Split(config.DefaultAgyHosts, ",")),
 		AgyCreds:         agyCreds,
 		Passthrough:      pt,
 		Forwards:         forwards,
