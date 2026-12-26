@@ -224,7 +224,7 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) (err error
 		cfg.PassthroughHTTPPorts,
 		cfg.PassthroughPlatformDom,
 		nil,
-	)
+	).WithPublicIngress(cfg.PassthroughPublicDom, cfg.PassthroughPublicPorts)
 
 	egressProxy := proxy.New(proxy.Options{
 		Grants:           grantIdx,
@@ -309,16 +309,16 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) (err error
 	}
 
 	appHandler := api.New(api.Handler{
-		Repo:         repo,
-		Grants:       grantIdx,
-		ClaudeCreds:  claudeCreds,
-		AgyCreds:     agyCreds,
-		ForwardDoor:  forwardDoor,
+		Repo:        repo,
+		Grants:      grantIdx,
+		ClaudeCreds: claudeCreds,
+		AgyCreds:    agyCreds,
+		ForwardDoor: forwardDoor,
 		Validator:   validator,
-		Probes:       &probes,
-		Publisher:    cfg.GrantTablePublisher,
-		Environment:  cfg.Environment,
-		Log:          log,
+		Probes:      &probes,
+		Publisher:   cfg.GrantTablePublisher,
+		Environment: cfg.Environment,
+		Log:         log,
 	})
 	handler := ingress.Wrap(appHandler, ingress.Options{
 		Gate:   normalizer,

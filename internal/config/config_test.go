@@ -32,12 +32,17 @@ func TestLoadDefaultsAndOverrides(t *testing.T) {
 	}
 
 	t.Setenv("QITS_EGRESS_PASSTHROUGH_CONNECT_PORTS", "443,8443")
+	t.Setenv("QITS_EGRESS_PASSTHROUGH_PUBLIC_DOMAIN", "")
+	t.Setenv("QITS_EGRESS_PASSTHROUGH_PUBLIC_PORTS", "9443")
 	cfg2, err := Load()
 	if err != nil {
 		t.Fatalf("Load override failed: %v", err)
 	}
 	if len(cfg2.PassthroughConnectPorts) != 2 || cfg2.PassthroughConnectPorts[1] != 8443 {
 		t.Fatalf("unexpected connect ports: %v", cfg2.PassthroughConnectPorts)
+	}
+	if cfg2.PassthroughPublicDom != "" || len(cfg2.PassthroughPublicPorts) != 1 || cfg2.PassthroughPublicPorts[0] != 9443 {
+		t.Fatalf("unexpected public ingress: %q %v", cfg2.PassthroughPublicDom, cfg2.PassthroughPublicPorts)
 	}
 }
 

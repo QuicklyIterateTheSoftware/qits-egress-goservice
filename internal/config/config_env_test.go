@@ -1,6 +1,8 @@
 package config
 
 import (
+	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -16,9 +18,13 @@ func configEnvRequired(t *testing.T) {
 		"QITS_ENVIRONMENT", "QITS_RESOURCE_IDP_URL", "QITS_EGRESS_IDP_URL", "QITS_EGRESS_CLAUDE_HOSTS",
 		"QITS_INGRESS_TLS_ENABLED", "QITS_EGRESS_LEAVES_CONCURRENCY", "QITS_EGRESS_LEAVES_RENEW_FRACTION",
 		"QITS_EGRESS_PASSTHROUGH_CONNECT_PORTS", "QITS_EGRESS_PASSTHROUGH_HTTP_PORTS",
+		"QITS_EGRESS_PASSTHROUGH_PUBLIC_PORTS",
 	} {
 		t.Setenv(k, "")
 	}
+	// Empty means off for this one, so it has to be unset; Setenv first restores it afterwards.
+	t.Setenv("QITS_EGRESS_PASSTHROUGH_PUBLIC_DOMAIN", "")
+	os.Unsetenv("QITS_EGRESS_PASSTHROUGH_PUBLIC_DOMAIN")
 }
 
 // The deployer's environment (NativeConfigResolutionTest's DEPLOYER) resolves to the defaults
@@ -40,6 +46,8 @@ func TestConfigDeployerDefaults(t *testing.T) {
 		"PlatformOrigin":         {cfg.PlatformOrigin, "https://{label}.qits.wohlben.eu"},
 		"CertificatesURL":        {cfg.CertificatesURL, "https://certificates.qits.wohlben.eu/certificates"},
 		"PassthroughPlatformDom": {cfg.PassthroughPlatformDom, "qits.wohlben.eu"},
+		"PassthroughPublicDom":   {cfg.PassthroughPublicDom, "public.wohlben.eu"},
+		"PassthroughPublicPorts": {slices.Equal(cfg.PassthroughPublicPorts, []int{8443}), true},
 		"LeafConcurrency":        {cfg.LeafConcurrency, 4},
 		"LeafRenewFraction":      {cfg.LeafRenewFraction, 0.6667},
 		"ClaudeRefreshMargin":    {cfg.ClaudeRefreshMargin, 60 * time.Minute},
@@ -62,6 +70,8 @@ func TestConfigOverrides(t *testing.T) {
 	t.Setenv("QITS_EGRESS_LEAVES_CONCURRENCY", "8")
 	t.Setenv("QITS_EGRESS_LEAVES_RENEW_FRACTION", "0.5")
 	t.Setenv("QITS_EGRESS_PASSTHROUGH_CONNECT_PORTS", "443, ,8443,")
+	t.Setenv("QITS_EGRESS_PASSTHROUGH_PUBLIC_DOMAIN", " Open.Example.Test ")
+	t.Setenv("QITS_EGRESS_PASSTHROUGH_PUBLIC_PORTS", "8443,9443")
 	t.Setenv("QITS_EGRESS_GRANTS_REFRESH", "1500ms")
 	cfg, err := Load()
 	if err != nil {
@@ -85,6 +95,23 @@ func TestConfigOverrides(t *testing.T) {
 	if len(cfg.PassthroughConnectPorts) != 2 || cfg.PassthroughConnectPorts[0] != 443 || cfg.PassthroughConnectPorts[1] != 8443 {
 		t.Errorf("empty port entries are skipped: %v", cfg.PassthroughConnectPorts)
 	}
+	if cfg.PassthroughPublicDom != "open.example.test" || !slices.Equal(cfg.PassthroughPublicPorts, []int{8443, 9443}) {
+		t.Errorf("public ingress override: %q %v", cfg.PassthroughPublicDom, cfg.PassthroughPublicPorts)
+	}
+}
+
+func TestConfigEmptyPublicDomainSwitchesTheRuleOff(t *testing.T) {
+	configEnvRequired(t)
+	for _, v := range []string{"", "  "} {
+		t.Setenv("QITS_EGRESS_PASSTHROUGH_PUBLIC_DOMAIN", v)
+		cfg, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.PassthroughPublicDom != "" {
+			t.Errorf("%q: public domain %q, want none", v, cfg.PassthroughPublicDom)
+		}
+	}
 }
 
 func TestConfigInvalidValuesAreAllReported(t *testing.T) {
@@ -95,6 +122,7 @@ func TestConfigInvalidValuesAreAllReported(t *testing.T) {
 		"QITS_EGRESS_LEAVES_RENEW_FRACTION":     "two thirds",
 		"QITS_EGRESS_PASSTHROUGH_CONNECT_PORTS": "443,https",
 		"QITS_EGRESS_PASSTHROUGH_HTTP_PORTS":    "0",
+		"QITS_EGRESS_PASSTHROUGH_PUBLIC_PORTS":  "65536",
 	}
 	for k, v := range bad {
 		t.Setenv(k, v)

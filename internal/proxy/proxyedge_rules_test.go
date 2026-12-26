@@ -563,6 +563,66 @@ func TestEdgePassthroughNamesAreJudgedBeforeAnyLookup(t *testing.T) {
 	}
 }
 
+func TestEdgePassthroughPublicIngressPort(t *testing.T) {
+	public := []netip.Addr{netip.MustParseAddr("203.0.113.20")}
+	network := &edgeNet{names: map[string][]netip.Addr{
+		"nodes.public.wohlben.eu":   public,
+		"private.public.wohlben.eu": {netip.MustParseAddr("203.0.113.21"), netip.MustParseAddr("10.0.0.1")},
+	}}
+	pt := proxy.NewPassthrough(true, []int{443}, []int{80}, "qits.wohlben.eu", network).
+		WithPublicIngress(" Public.Wohlben.eu. ", []int{8443})
+	ctx := context.Background()
+
+	for _, c := range []struct {
+		host string
+		port int
+	}{
+		{"nodes.public.wohlben.eu", 8443},
+		{"NODES.Public.Wohlben.EU", 8443},
+		{"nodes.public.wohlben.eu.", 8443},
+		{"nodes.public.wohlben.eu", 443},
+	} {
+		got := pt.Check(ctx, c.host, c.port, true)
+		if !got.Admitted || got.Addr != public[0] || got.Port != c.port {
+			t.Errorf("%s:%d: %+v", c.host, c.port, got)
+		}
+	}
+
+	network.lookups = nil
+	for _, c := range []struct {
+		host    string
+		port    int
+		connect bool
+	}{
+		{"api.github.com", 8443, true},
+		{"evilpublic.wohlben.eu", 8443, true},
+		{"public.wohlben.eu", 8443, true},
+		{".public.wohlben.eu", 8443, true},
+		{"a.b.public.wohlben.eu", 8443, true},
+		{"8.8.8.8", 8443, true},
+		{"nodes.public.wohlben.eu", 9443, true},
+		{"nodes.public.wohlben.eu", 8443, false},
+	} {
+		got := pt.Check(ctx, c.host, c.port, c.connect)
+		if got.Admitted || got.Status != 403 || got.Reason != "port" {
+			t.Errorf("%s:%d connect=%v: %+v", c.host, c.port, c.connect, got)
+		}
+	}
+	if len(network.lookups) != 0 {
+		t.Errorf("a refused port must not be looked up: %v", network.lookups)
+	}
+
+	got := pt.Check(ctx, "private.public.wohlben.eu", 8443, true)
+	if got.Admitted || got.Status != 403 || got.Reason != "private-address" {
+		t.Errorf("a private address behind a public name: %+v", got)
+	}
+
+	off := pt.WithPublicIngress("", []int{8443})
+	if got := off.Check(ctx, "nodes.public.wohlben.eu", 8443, true); got.Admitted || got.Reason != "port" {
+		t.Errorf("an empty domain switches the rule off: %+v", got)
+	}
+}
+
 func TestEdgePassthroughAppliesToProjectsOnly(t *testing.T) {
 	pt := proxy.NewPassthrough(true, nil, nil, "", nil)
 	if _, ok := pt.Network.(proxy.DefaultPassthroughNetwork); !ok {

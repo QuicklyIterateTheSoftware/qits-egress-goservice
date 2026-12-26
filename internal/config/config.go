@@ -72,6 +72,8 @@ type Config struct {
 	PassthroughConnectPorts []int
 	PassthroughHTTPPorts    []int
 	PassthroughPlatformDom  string
+	PassthroughPublicDom    string // empty switches the public-ingress rule off
+	PassthroughPublicPorts  []int
 
 	// Claude hosts & credential refresh
 	ClaudeHosts         []string
@@ -194,6 +196,12 @@ func Load() (Config, error) {
 		return out
 	}
 
+	// Set but empty switches the rule off, so getEnv's fallback must not apply.
+	publicDomain, ok := os.LookupEnv("QITS_EGRESS_PASSTHROUGH_PUBLIC_DOMAIN")
+	if !ok {
+		publicDomain = "public." + domain
+	}
+
 	hostsRaw := getEnv("QITS_EGRESS_CLAUDE_HOSTS", "api.anthropic.com,platform.claude.com,claude.ai")
 	var claudeHosts []string
 	for _, h := range strings.Split(hostsRaw, ",") {
@@ -263,6 +271,8 @@ func Load() (Config, error) {
 		PassthroughConnectPorts: portsEnv("QITS_EGRESS_PASSTHROUGH_CONNECT_PORTS", []int{443}),
 		PassthroughHTTPPorts:    portsEnv("QITS_EGRESS_PASSTHROUGH_HTTP_PORTS", []int{80}),
 		PassthroughPlatformDom:  strings.ToLower(strings.TrimSpace(getEnv("QITS_EGRESS_PASSTHROUGH_PLATFORM_DOMAIN", "qits."+domain))),
+		PassthroughPublicDom:    strings.ToLower(strings.TrimSpace(publicDomain)),
+		PassthroughPublicPorts:  portsEnv("QITS_EGRESS_PASSTHROUGH_PUBLIC_PORTS", []int{8443}),
 
 		ClaudeHosts:         claudeHosts,
 		ClaudeTokenURL:      getEnv("QITS_EGRESS_CLAUDE_TOKEN_URL", "https://platform.claude.com/v1/oauth/token"),

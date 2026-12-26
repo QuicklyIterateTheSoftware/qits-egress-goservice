@@ -13,6 +13,25 @@ The platform's egress gateway in Go, replacing the native Quarkus `qits-egress-s
 - `8082` (mTLS proxy): same handler over TLS with rotating workload certificate (`trust.Workload`) and anchors-only client cert authentication (`trust.Anchors`).
 - `127.0.0.1:8443` (loopback TLS interception): per-host leaf certificates issued by `qits-certificates` (`POST /certificates/api/leaves`), picked per handshake by SNI.
 
+## What the proxy enforces
+
+The proxy checks what is sent to it. It checks grants. For projects it also lets calls pass through to
+public hosts on ports 443 and 80. It adds credentials and logs each call.
+
+It is not a network barrier. Containers are only pointed at it by proxy settings. A process that leaves
+them out connects directly, also to its node's own network. Enforcing this in the network is idea
+`qits-i-17`.
+
+There is one extra rule, for our own public ingress: a project may `CONNECT` to
+`<project>.public.<domain>` on port 8443. Two settings control it:
+
+- `QITS_EGRESS_PASSTHROUGH_PUBLIC_DOMAIN`: default `public.<QITS_DOMAIN>`. Set it to empty to switch
+  the rule off.
+- `QITS_EGRESS_PASSTHROUGH_PUBLIC_PORTS`: default `8443`.
+
+Such a call starts on the platform host. So it shows that the path answers. It does not show that the
+internet can reach it.
+
 ## Build & test
 
 ```bash

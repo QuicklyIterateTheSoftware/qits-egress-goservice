@@ -45,6 +45,32 @@ type Passthrough struct {
 	HTTPPorts      map[int]struct{}
 	PlatformDomain string
 	Network        PassthroughNetwork
+	// PublicDomain and PublicPorts admit CONNECT to <project>.<PublicDomain>, our own public ingress.
+	PublicDomain string
+	PublicPorts  map[int]struct{}
+}
+
+// WithPublicIngress sets the public-ingress rule. An empty domain switches it off.
+func (p *Passthrough) WithPublicIngress(domain string, ports []int) *Passthrough {
+	p.PublicDomain = strings.ToLower(strings.TrimRight(strings.TrimSpace(domain), "."))
+	p.PublicPorts = make(map[int]struct{}, len(ports))
+	for _, port := range ports {
+		p.PublicPorts[port] = struct{}{}
+	}
+	return p
+}
+
+// isPublicIngress reports whether the normalised name is exactly one label under PublicDomain, on a public port.
+func (p *Passthrough) isPublicIngress(name string, port int) bool {
+	if p.PublicDomain == "" {
+		return false
+	}
+	label, ok := strings.CutSuffix(name, "."+p.PublicDomain)
+	if !ok || label == "" || strings.Contains(label, ".") {
+		return false
+	}
+	_, ok = p.PublicPorts[port]
+	return ok
 }
 
 // NewPassthrough builds a Passthrough checker.
@@ -92,11 +118,11 @@ func (p *Passthrough) Check(ctx context.Context, host string, port int, isConnec
 	if isConnect {
 		allowedPorts = p.ConnectPorts
 	}
-	if _, ok := allowedPorts[port]; !ok {
+	name := strings.ToLower(strings.TrimRight(strings.TrimSpace(host), "."))
+	if _, ok := allowedPorts[port]; !ok && !(isConnect && p.isPublicIngress(name, port)) {
 		return Checked{Status: 403, Reason: "port"}
 	}
 
-	name := strings.ToLower(strings.TrimRight(strings.TrimSpace(host), "."))
 	if addr, err := netip.ParseAddr(name); err == nil {
 		if !IsPublicIP(addr) {
 			return Checked{Status: 403, Reason: "private-address"}
