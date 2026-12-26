@@ -7,11 +7,13 @@ import (
 
 type testPrincipal struct {
 	kind, name, project string
+	all                 bool
 }
 
-func (p testPrincipal) Kind() string    { return p.kind }
-func (p testPrincipal) Project() string { return p.project }
-func (p testPrincipal) String() string  { return p.kind + ":" + p.name }
+func (p testPrincipal) Kind() string      { return p.kind }
+func (p testPrincipal) Project() string   { return p.project }
+func (p testPrincipal) AllProjects() bool { return p.all }
+func (p testPrincipal) String() string    { return p.kind + ":" + p.name }
 
 func strPtr(s string) *string { return &s }
 

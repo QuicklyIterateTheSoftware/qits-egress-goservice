@@ -17,7 +17,7 @@ const (
 	claudeRefreshMaxBody = 64 * 1024
 )
 
-// ClaudeHosts matches the configured Claude API hosts for principals with a project.
+// ClaudeHosts matches the configured Claude API hosts for principals that serve a project.
 type ClaudeHosts struct {
 	hosts map[string]struct{}
 	list  []string
@@ -49,10 +49,10 @@ func (c *ClaudeHosts) Hosts() []string {
 	return append([]string(nil), c.list...)
 }
 
-// Serves reports whether principal (with a project, never an application) reaching host:port
+// Serves reports whether principal (one that serves a project, never an application) reaching host:port
 // is handled by the Claude interception path (port 443 only).
 func (c *ClaudeHosts) Serves(principal identity.Principal, host string, port int) bool {
-	if c == nil || port != 443 || principal.Application() != "" || principal.Project() == "" {
+	if c == nil || port != 443 || principal.Application() != "" || !principal.ServesProject() {
 		return false
 	}
 	_, ok := c.hosts[strings.ToLower(strings.TrimSpace(host))]

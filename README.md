@@ -15,14 +15,29 @@ The platform's egress gateway in Go, replacing the native Quarkus `qits-egress-s
 
 ## What the proxy enforces
 
-The proxy checks what is sent to it. It checks grants. For projects it also lets calls pass through to
-public hosts on ports 443 and 80. It adds credentials and logs each call.
+The proxy checks what is sent to it. It checks grants. For projects and their agents it also lets
+calls pass through to public hosts on ports 443 and 80. It adds credentials and logs each call.
+
+A token with a `project` claim has the grants of that project. An agent, a workspace or the delivery
+desk whose token has no such claim serves all projects: it gets the pass-through, the model logins
+and the grants of every project. It is known by `qits:agent`, without `qits:admin` or `qits:system`,
+and by its `context_kind` (the list is `agentKinds` in `internal/identity`). When both `agent` and
+`agent_id` are there and differ, the token is no agent's. Any other caller without a project gets
+only its own grants.
+
+Two projects can each have a route of one name, with different targets and secrets. For an agent of
+all projects its own route counts first, then the projects in the order of their ids:
+
+- By name (`/<route>/...`) the first route of that name counts.
+- By host (absolute form and `CONNECT`) the first holder whose route reaches the host and allows the
+  method counts. So a route is never hidden by another project's route of the same name to another
+  host.
 
 It is not a network barrier. Containers are only pointed at it by proxy settings. A process that leaves
 them out connects directly, also to its node's own network. Enforcing this in the network is idea
 `qits-i-17`.
 
-There is one extra rule, for our own public ingress: a project may `CONNECT` to
+There is one extra rule, for our own public ingress: whoever has the pass-through may `CONNECT` to
 `<project>.public.<domain>` on port 8443. Two settings control it:
 
 - `QITS_EGRESS_PASSTHROUGH_PUBLIC_DOMAIN`: default `public.<QITS_DOMAIN>`. Set it to empty to switch

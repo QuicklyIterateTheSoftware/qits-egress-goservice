@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/url"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -28,6 +29,8 @@ var (
 type PrincipalKey interface {
 	Kind() string
 	Project() string
+	// AllProjects reports an agent that has the grants of every project.
+	AllProjects() bool
 	String() string
 }
 
@@ -263,14 +266,23 @@ func parseTarget(raw string, allowPlainHTTP bool) parsedTarget {
 type Table struct {
 	Version int64
 	routes  map[string]map[string]*CompiledRoute
+	// projects are the project:<id> holders in the table, sorted.
+	projects []string
 }
 
-// Holders returns the grant holder keys for caller in lookup priority order.
-func Holders(caller PrincipalKey) []string {
+// Holders returns the grant holder keys for caller in lookup priority order: its own, then its
+// project's, or for an agent of all projects those of every project in the table by id.
+func (t *Table) Holders(caller PrincipalKey) []string {
 	if caller == nil {
 		return nil
 	}
 	own := caller.String()
+	if caller.AllProjects() {
+		if t == nil {
+			return []string{own}
+		}
+		return append([]string{own}, t.projects...)
+	}
 	if caller.Kind() == "agent" && caller.Project() != "" {
 		proj := "project:" + caller.Project()
 		if proj != own {
@@ -285,7 +297,7 @@ func (t *Table) Route(caller PrincipalKey, name string) *CompiledRoute {
 	if t == nil || caller == nil {
 		return nil
 	}
-	for _, h := range Holders(caller) {
+	for _, h := range t.Holders(caller) {
 		if byName, ok := t.routes[h]; ok {
 			if r, ok := byName[name]; ok {
 				return r
@@ -295,17 +307,36 @@ func (t *Table) Route(caller PrincipalKey, name string) *CompiledRoute {
 	return nil
 }
 
-// Routes returns the union of routes granted to caller; agent's own route shadows its project's.
+// Routes returns the union of routes granted to caller; of one name, the first holder's route counts.
 func (t *Table) Routes(caller PrincipalKey) map[string]*CompiledRoute {
 	out := map[string]*CompiledRoute{}
 	if t == nil || caller == nil {
 		return out
 	}
-	for _, h := range Holders(caller) {
+	for _, h := range t.Holders(caller) {
 		for name, r := range t.routes[h] {
 			if _, exists := out[name]; !exists {
 				out[name] = r
 			}
+		}
+	}
+	return out
+}
+
+// Views returns the sets of routes to look for a dialled host in, one after the other. It is one
+// set, Routes, but for an agent of all projects: it has one set per holder, so that a project's
+// route does not hide another project's route of the same name to another host.
+func (t *Table) Views(caller PrincipalKey) []map[string]*CompiledRoute {
+	if t == nil || caller == nil {
+		return nil
+	}
+	if !caller.AllProjects() {
+		return []map[string]*CompiledRoute{t.Routes(caller)}
+	}
+	var out []map[string]*CompiledRoute
+	for _, h := range t.Holders(caller) {
+		if byName := t.routes[h]; len(byName) > 0 {
+			out = append(out, byName)
 		}
 	}
 	return out
@@ -512,7 +543,14 @@ func (idx *Index) compileTable(table GrantTable) *Table {
 		}
 		byPrincipal[p][r.Name] = compiled
 	}
-	return &Table{Version: table.Version, routes: byPrincipal}
+	var projects []string
+	for p := range byPrincipal {
+		if strings.HasPrefix(p, "project:") {
+			projects = append(projects, p)
+		}
+	}
+	sort.Strings(projects)
+	return &Table{Version: table.Version, routes: byPrincipal, projects: projects}
 }
 
 func (idx *Index) notify(obs []func(*Table), tbl *Table) {

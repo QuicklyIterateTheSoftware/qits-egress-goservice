@@ -346,7 +346,7 @@ func TestIndexAnAgentHoldsItsOwnRoutesThenItsProjects(t *testing.T) {
 	stranger := testPrincipal{kind: "agent", name: "a2", project: "q"}
 	loner := testPrincipal{kind: "agent", name: "a9"}
 
-	holders := func(p PrincipalKey) string { return strings.Join(Holders(p), ",") }
+	holders := func(p PrincipalKey) string { return strings.Join(tbl.Holders(p), ",") }
 	if got := holders(agent); got != "agent:a1,project:p" {
 		t.Errorf("holders(agent) = %s", got)
 	}
@@ -356,7 +356,7 @@ func TestIndexAnAgentHoldsItsOwnRoutesThenItsProjects(t *testing.T) {
 	if got := holders(loner); got != "agent:a9" {
 		t.Errorf("holders(agent without project) = %s", got)
 	}
-	if got := Holders(nil); len(got) != 0 {
+	if got := tbl.Holders(nil); len(got) != 0 {
 		t.Errorf("holders(nil) = %v", got)
 	}
 

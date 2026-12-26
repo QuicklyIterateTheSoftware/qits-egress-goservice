@@ -38,7 +38,7 @@ func (n DefaultPassthroughNetwork) Dial(ctx context.Context, addr netip.Addr, po
 	return d.DialContext(ctx, "tcp", net.JoinHostPort(addr.String(), strconv.Itoa(port)))
 }
 
-// Passthrough enforces the SSRF/allowlist rules for project principals reaching ungranted public hosts.
+// Passthrough enforces the SSRF/allowlist rules for callers of a project or of all projects reaching ungranted public hosts.
 type Passthrough struct {
 	Enabled        bool
 	ConnectPorts   map[int]struct{}
@@ -95,12 +95,12 @@ func NewPassthrough(enabled bool, connectPorts, httpPorts []int, platformDomain 
 	}
 }
 
-// Applies reports whether passthrough is enabled and principal is a project/agent-with-project (never application).
+// Applies reports whether passthrough is enabled and principal serves a project (never an application).
 func (p *Passthrough) Applies(principal identity.Principal) bool {
 	if p == nil || !p.Enabled {
 		return false
 	}
-	return principal.Application() == "" && principal.Project() != ""
+	return principal.Application() == "" && principal.ServesProject()
 }
 
 // Checked is the outcome of Passthrough.Check: either Admitted with a resolved public IP, or Refused with status/reason.

@@ -52,15 +52,17 @@ func grantDoorTable(version int64) string {
 
 type grantDoorApp string
 
-func (a grantDoorApp) Kind() string    { return "application" }
-func (a grantDoorApp) Project() string { return "" }
-func (a grantDoorApp) String() string  { return "application:" + string(a) }
+func (a grantDoorApp) Kind() string      { return "application" }
+func (a grantDoorApp) Project() string   { return "" }
+func (a grantDoorApp) AllProjects() bool { return false }
+func (a grantDoorApp) String() string    { return "application:" + string(a) }
 
 type grantDoorProject string
 
-func (p grantDoorProject) Kind() string    { return "project" }
-func (p grantDoorProject) Project() string { return string(p) }
-func (p grantDoorProject) String() string  { return "project:" + string(p) }
+func (p grantDoorProject) Kind() string      { return "project" }
+func (p grantDoorProject) Project() string   { return string(p) }
+func (p grantDoorProject) AllProjects() bool { return false }
+func (p grantDoorProject) String() string    { return "project:" + string(p) }
 
 func grantDoorStatus(t *testing.T, res *http.Response, body string, want int) {
 	t.Helper()

@@ -639,7 +639,16 @@ func (p *EgressProxy) handleAbsolute(call *callContext, preParsed *AbsoluteTarge
 	table := p.currentTable()
 	var matched *grants.CompiledRoute
 	if table != nil {
-		matched = target.Match(table.Routes(call.verdict.Principal))
+		// The first match counts, unless a later set has one that allows the method.
+		for _, routes := range table.Views(call.verdict.Principal) {
+			m := target.Match(routes)
+			if m != nil && (matched == nil || m.Allows(call.r.Method)) {
+				matched = m
+			}
+			if matched != nil && matched.Allows(call.r.Method) {
+				break
+			}
+		}
 	}
 	if matched != nil {
 		call.audit.Route(matched.Name)
@@ -714,12 +723,16 @@ func (p *EgressProxy) handleConnect(call *callContext) {
 	table := p.currentTable()
 	var reached []*grants.CompiledRoute
 	if table != nil {
-		for _, r := range table.Routes(call.verdict.Principal) {
-			if authority.Reaches(r) {
-				reached = append(reached, r)
+		for _, routes := range table.Views(call.verdict.Principal) {
+			var inView []*grants.CompiledRoute
+			for _, r := range routes {
+				if authority.Reaches(r) {
+					inView = append(inView, r)
+				}
 			}
+			sort.Slice(inView, func(i, j int) bool { return inView[i].Name < inView[j].Name })
+			reached = append(reached, inView...)
 		}
-		sort.Slice(reached, func(i, j int) bool { return reached[i].Name < reached[j].Name })
 	}
 
 	if len(reached) > 0 {

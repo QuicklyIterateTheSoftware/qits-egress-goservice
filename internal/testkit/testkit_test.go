@@ -287,9 +287,10 @@ func TestStartUsesTheGivenClaudeEndpointAndClock(t *testing.T) {
 
 type kitProject string
 
-func (p kitProject) Kind() string    { return "project" }
-func (p kitProject) Project() string { return string(p) }
-func (p kitProject) String() string  { return "project:" + string(p) }
+func (p kitProject) Kind() string      { return "project" }
+func (p kitProject) Project() string   { return string(p) }
+func (p kitProject) AllProjects() bool { return false }
+func (p kitProject) String() string    { return "project:" + string(p) }
 
 func itoa(n int) string {
 	raw, _ := json.Marshal(n)

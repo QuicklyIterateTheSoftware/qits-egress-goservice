@@ -46,9 +46,10 @@ func refreshAwaitLog(t *testing.T, msgs <-chan string, want string) {
 
 type refreshApp string
 
-func (a refreshApp) Kind() string    { return "application" }
-func (a refreshApp) Project() string { return "" }
-func (a refreshApp) String() string  { return "application:" + string(a) }
+func (a refreshApp) Kind() string      { return "application" }
+func (a refreshApp) Project() string   { return "" }
+func (a refreshApp) AllProjects() bool { return false }
+func (a refreshApp) String() string    { return "application:" + string(a) }
 
 const refreshOldTable = `{"version":40,"routes":[{"application":"qits-edge","environment":"dev",` +
 	`"deployedVersion":"2026.1201.101010","name":"hetzner","target":"https://api.hetzner.cloud",` +

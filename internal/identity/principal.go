@@ -15,6 +15,8 @@ type Principal struct {
 	kind    string // "application", "agent", "project", "subject"
 	name    string
 	project string // always "" for application and subject
+	// allProjects marks an agent whose token names no project: it serves every project.
+	allProjects bool
 }
 
 // NewPrincipal constructs a Principal.
@@ -28,6 +30,13 @@ func NewPrincipal(kind, name, project string) Principal {
 func (p Principal) Kind() string    { return p.kind }
 func (p Principal) Name() string    { return p.name }
 func (p Principal) Project() string { return p.project }
+
+// AllProjects reports an agent that is bound to no project and has the grants of all of them.
+func (p Principal) AllProjects() bool { return p.allProjects }
+
+// ServesProject reports a caller with a project, or an agent of all projects: the callers that
+// get the pass-through and the model logins.
+func (p Principal) ServesProject() bool { return p.project != "" || p.allProjects }
 
 // Application returns the application name if kind == "application", else "".
 func (p Principal) Application() string {
@@ -63,6 +72,9 @@ func FromRawJWT(rawJWT, environment string) Principal {
 //  2. else if agent claim non-blank -> agent:<agent> (with optional project claim)
 //  3. else if project claim non-blank -> project:<project> (with project = <project>)
 //  4. else -> subject:<sub or "-">
+//
+// An agent of all projects (agentOfAllProjects) is marked so. It is agent:<agent>, else
+// agent:<agent_id>, else subject:<sub>.
 func FromClaims(claims map[string]any, environment string) Principal {
 	sub := strClaim(claims, "sub")
 	groups := strSliceClaim(claims, "groups")
@@ -73,8 +85,12 @@ func FromClaims(claims map[string]any, environment string) Principal {
 			return Principal{kind: "application", name: sub[len(prefix):]}
 		}
 	}
+	all := agentOfAllProjects(claims, groups)
 	if agent := strClaim(claims, "agent"); agent != "" {
-		return Principal{kind: "agent", name: agent, project: strClaim(claims, "project")}
+		return Principal{kind: "agent", name: agent, project: strClaim(claims, "project"), allProjects: all}
+	}
+	if id := strClaim(claims, "agent_id"); all && id != "" {
+		return Principal{kind: "agent", name: id, allProjects: true}
 	}
 	if proj := strClaim(claims, "project"); proj != "" {
 		return Principal{kind: "project", name: proj, project: proj}
@@ -82,7 +98,31 @@ func FromClaims(claims map[string]any, environment string) Principal {
 	if sub == "" {
 		sub = "-"
 	}
-	return Principal{kind: "subject", name: sub}
+	return Principal{kind: "subject", name: sub, allProjects: all}
+}
+
+// agentKinds are the context_kinds of the tokens of agents, workspaces and the delivery desk.
+var agentKinds = []string{
+	"workspace", "workspace-admin", "project-agent", "named-agent", "refinement", "desk-session", "desk-delivery",
+}
+
+// agentOfAllProjects reports a token of an agent, a workspace or the desk that has no project
+// claim: absent, null or blank. A claim of another type is a claim. A token whose agent and
+// agent_id differ is no agent's.
+func agentOfAllProjects(claims map[string]any, groups []string) bool {
+	if project, ok := textClaim(claims, "project"); !ok || project != "" {
+		return false
+	}
+	if !contains(groups, "qits:agent") || contains(groups, "qits:admin") || contains(groups, "qits:system") {
+		return false
+	}
+	agent, ok := textClaim(claims, "agent")
+	id, idOK := textClaim(claims, "agent_id")
+	if !ok || !idOK || agent != "" && id != "" && !strings.EqualFold(agent, id) {
+		return false
+	}
+	kind, _ := claims["context_kind"].(string)
+	return contains(agentKinds, kind)
 }
 
 const (
@@ -164,15 +204,18 @@ func FromCertificate(cert *x509.Certificate) (Principal, bool) {
 }
 
 func strClaim(claims map[string]any, key string) string {
-	v, ok := claims[key]
-	if !ok || v == nil {
-		return ""
+	s, _ := textClaim(claims, key)
+	return s
+}
+
+// textClaim is a claim's trimmed text, "" when it is absent or null. ok is false for another type.
+func textClaim(claims map[string]any, key string) (text string, ok bool) {
+	v := claims[key]
+	if v == nil {
+		return "", true
 	}
 	s, ok := v.(string)
-	if !ok {
-		return ""
-	}
-	return strings.TrimSpace(s)
+	return strings.TrimSpace(s), ok
 }
 
 func strSliceClaim(claims map[string]any, key string) []string {
