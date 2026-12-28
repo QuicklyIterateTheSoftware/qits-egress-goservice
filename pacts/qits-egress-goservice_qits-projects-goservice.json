@@ -1,0 +1,265 @@
+{
+  "consumer": {
+    "name": "qits-egress-goservice"
+  },
+  "interactions": [
+    {
+      "comments": {
+        "references": {
+          "qits-call": {
+            "app": "qits-projects-goservice",
+            "operationId": "addWorkComment"
+          },
+          "qits-trigger": {
+            "app": "qits-egress-goservice",
+            "kind": "schedule",
+            "schedule": "the egress secret issue sweep"
+          }
+        }
+      },
+      "description": "the egress secret issue sweep: addWorkComment",
+      "pending": false,
+      "providerStates": [
+        {
+          "name": "a ticket with a comment",
+          "params": {
+            "commentId": "00000000-0000-4000-8000-000000000001",
+            "projectId": "00000000-0000-4000-8000-000000000002",
+            "qualifiedId": "contract-00000001-1",
+            "ticketId": "00000000-0000-4000-8000-000000000003"
+          }
+        }
+      ],
+      "request": {
+        "body": {
+          "content": {
+            "body": "The range 2026-07-01 to 2026-09-30 reproduces it."
+          },
+          "contentType": "application/json",
+          "encoded": false
+        },
+        "generators": {
+          "path": {
+            "expression": "/projects/api/work/${qualifiedId}/comments",
+            "type": "ProviderState"
+          }
+        },
+        "headers": {
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "matchingRules": {
+          "path": {
+            "combine": "AND",
+            "matchers": [
+              {
+                "match": "type"
+              }
+            ]
+          }
+        },
+        "method": "POST",
+        "path": "/projects/api/work/contract-00000001-1/comments"
+      },
+      "response": {
+        "status": 200
+      },
+      "transport": "http",
+      "type": "Synchronous/HTTP"
+    },
+    {
+      "comments": {
+        "references": {
+          "qits-call": {
+            "app": "qits-projects-goservice",
+            "operationId": "createWork"
+          },
+          "qits-trigger": {
+            "app": "qits-egress-goservice",
+            "kind": "schedule",
+            "schedule": "the egress secret issue sweep"
+          }
+        }
+      },
+      "description": "the egress secret issue sweep: createWork",
+      "pending": false,
+      "providerStates": [
+        {
+          "name": "a released request whose deploy is held for a ticket",
+          "params": {
+            "projectId": "00000000-0000-4000-8000-000000000001",
+            "qualifiedId": "contract-00000001-1",
+            "repositoryId": "00000000-0000-4000-8000-000000000002",
+            "requestId": "00000000-0000-4000-8000-000000000003",
+            "requestQualifiedId": "contract-service-rr-1"
+          }
+        }
+      ],
+      "request": {
+        "body": {
+          "content": {
+            "archetype": "ISSUE",
+            "description": "contract-service-rr-1 was held by dana.weber for a person's approval; nothing deploys until then. Approve: qits deployments requests approve --request 00000000-0000-4000-8000-0000000000aa (or decline).",
+            "project": "00000000-0000-4000-8000-000000000001",
+            "relatedTo": "contract-00000001-1",
+            "title": "Deploy held: contract-service@2026.101.100400 in dev"
+          },
+          "contentType": "application/json",
+          "encoded": false
+        },
+        "generators": {
+          "body": {
+            "$.project": {
+              "expression": "${projectId}",
+              "type": "ProviderState"
+            },
+            "$.relatedTo": {
+              "expression": "${qualifiedId}",
+              "type": "ProviderState"
+            }
+          }
+        },
+        "headers": {
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "matchingRules": {
+          "body": {
+            "$.project": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$.relatedTo": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            }
+          }
+        },
+        "method": "POST",
+        "path": "/projects/api/work"
+      },
+      "response": {
+        "body": {
+          "content": {
+            "qualifiedId": "contract-00000001-2"
+          },
+          "contentType": "application/json",
+          "encoded": false
+        },
+        "headers": {
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "matchingRules": {
+          "body": {
+            "$.qualifiedId": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            }
+          },
+          "header": {
+            "Content-Type": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "application/json.*"
+                }
+              ]
+            }
+          }
+        },
+        "status": 201
+      },
+      "transport": "http",
+      "type": "Synchronous/HTTP"
+    },
+    {
+      "comments": {
+        "references": {
+          "qits-call": {
+            "app": "qits-projects-goservice",
+            "operationId": "setWorkStatus"
+          },
+          "qits-trigger": {
+            "app": "qits-egress-goservice",
+            "kind": "schedule",
+            "schedule": "the egress secret issue sweep"
+          }
+        }
+      },
+      "description": "the egress secret issue sweep: setWorkStatus",
+      "pending": false,
+      "providerStates": [
+        {
+          "name": "a project with an open issue",
+          "params": {
+            "projectId": "00000000-0000-4000-8000-000000000001",
+            "qualifiedId": "contract-00000001-1"
+          }
+        }
+      ],
+      "request": {
+        "body": {
+          "content": {
+            "reason": "Approved by dana.weber; the deploy is queued.",
+            "target": "RESOLVED"
+          },
+          "contentType": "application/json",
+          "encoded": false
+        },
+        "generators": {
+          "path": {
+            "expression": "/projects/api/work/${qualifiedId}/status",
+            "type": "ProviderState"
+          }
+        },
+        "headers": {
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "matchingRules": {
+          "path": {
+            "combine": "AND",
+            "matchers": [
+              {
+                "match": "type"
+              }
+            ]
+          }
+        },
+        "method": "POST",
+        "path": "/projects/api/work/contract-00000001-1/status"
+      },
+      "response": {
+        "status": 200
+      },
+      "transport": "http",
+      "type": "Synchronous/HTTP"
+    }
+  ],
+  "metadata": {
+    "pactSpecification": {
+      "version": "4.0"
+    }
+  },
+  "provider": {
+    "name": "qits-projects-goservice"
+  }
+}

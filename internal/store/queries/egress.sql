@@ -164,3 +164,154 @@ WHERE id = $1;
 -- name: DeleteAgyCredential :exec
 DELETE FROM egress_agy_credential
 WHERE id = $1;
+
+-- name: ListSecretStates :many
+SELECT secret_name, value_sha256, configured, consecutive_401,
+       first_401_at, last_401_at, last_accepted_at, expires_at,
+       last_probe_at, last_probe_status, updated_at
+FROM egress_secret_state
+ORDER BY secret_name ASC;
+
+-- name: GetSecretState :one
+SELECT secret_name, value_sha256, configured, consecutive_401,
+       first_401_at, last_401_at, last_accepted_at, expires_at,
+       last_probe_at, last_probe_status, updated_at
+FROM egress_secret_state
+WHERE secret_name = $1;
+
+-- name: GetSecretStateForUpdate :one
+SELECT secret_name, value_sha256, configured, consecutive_401,
+       first_401_at, last_401_at, last_accepted_at, expires_at,
+       last_probe_at, last_probe_status, updated_at
+FROM egress_secret_state
+WHERE secret_name = $1
+FOR UPDATE;
+
+-- name: InsertSecretStateConfig :exec
+INSERT INTO egress_secret_state (
+    secret_name, value_sha256, configured, consecutive_401, updated_at
+)
+VALUES ($1, $2, $3, 0, $4);
+
+-- name: UpdateSecretStateRotated :exec
+UPDATE egress_secret_state
+SET value_sha256    = $2,
+    configured      = $3,
+    consecutive_401 = 0,
+    first_401_at    = NULL,
+    expires_at      = NULL,
+    updated_at      = $4
+WHERE secret_name = $1;
+
+-- name: UpdateSecretStateConfigured :exec
+UPDATE egress_secret_state
+SET configured = $2,
+    updated_at = $3
+WHERE secret_name = $1;
+
+-- name: RecordSecretAccepted :exec
+INSERT INTO egress_secret_state (
+    secret_name, configured, consecutive_401, first_401_at,
+    last_accepted_at, expires_at, updated_at
+)
+VALUES ($1, TRUE, 0, NULL, $2, sqlc.narg(expires_at), $2)
+ON CONFLICT (secret_name) DO UPDATE SET
+    configured       = TRUE,
+    consecutive_401  = 0,
+    first_401_at     = NULL,
+    last_accepted_at = GREATEST(COALESCE(egress_secret_state.last_accepted_at, EXCLUDED.last_accepted_at), EXCLUDED.last_accepted_at),
+    expires_at       = COALESCE(EXCLUDED.expires_at, egress_secret_state.expires_at),
+    updated_at       = EXCLUDED.updated_at;
+
+-- name: RecordSecret401 :exec
+INSERT INTO egress_secret_state (
+    secret_name, configured, consecutive_401, first_401_at, last_401_at, updated_at
+)
+VALUES ($1, TRUE, $2, $3, $4, $4)
+ON CONFLICT (secret_name) DO UPDATE SET
+    configured      = TRUE,
+    consecutive_401 = egress_secret_state.consecutive_401 + EXCLUDED.consecutive_401,
+    first_401_at    = COALESCE(egress_secret_state.first_401_at, EXCLUDED.first_401_at),
+    last_401_at     = GREATEST(COALESCE(egress_secret_state.last_401_at, EXCLUDED.last_401_at), EXCLUDED.last_401_at),
+    updated_at      = EXCLUDED.updated_at;
+
+-- name: RecordSecretProbeAccepted :exec
+INSERT INTO egress_secret_state (
+    secret_name, configured, consecutive_401, first_401_at,
+    last_accepted_at, expires_at, last_probe_at, last_probe_status, updated_at
+)
+VALUES ($1, TRUE, 0, NULL, $2, sqlc.narg(expires_at), $2, $3, $2)
+ON CONFLICT (secret_name) DO UPDATE SET
+    configured        = TRUE,
+    consecutive_401   = 0,
+    first_401_at      = NULL,
+    last_accepted_at  = GREATEST(COALESCE(egress_secret_state.last_accepted_at, EXCLUDED.last_accepted_at), EXCLUDED.last_accepted_at),
+    expires_at        = COALESCE(EXCLUDED.expires_at, egress_secret_state.expires_at),
+    last_probe_at     = EXCLUDED.last_probe_at,
+    last_probe_status = EXCLUDED.last_probe_status,
+    updated_at        = EXCLUDED.updated_at;
+
+-- name: RecordSecretProbeOther :exec
+INSERT INTO egress_secret_state (
+    secret_name, configured, last_probe_at, last_probe_status, updated_at
+)
+VALUES ($1, TRUE, $2, $3, $2)
+ON CONFLICT (secret_name) DO UPDATE SET
+    configured        = TRUE,
+    last_probe_at     = EXCLUDED.last_probe_at,
+    last_probe_status = EXCLUDED.last_probe_status,
+    updated_at        = EXCLUDED.updated_at;
+
+-- name: UpsertSecretStateFull :exec
+INSERT INTO egress_secret_state (
+    secret_name, value_sha256, configured, consecutive_401,
+    first_401_at, last_401_at, last_accepted_at, expires_at,
+    last_probe_at, last_probe_status, updated_at
+)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+ON CONFLICT (secret_name) DO UPDATE SET
+    value_sha256      = EXCLUDED.value_sha256,
+    configured        = EXCLUDED.configured,
+    consecutive_401   = EXCLUDED.consecutive_401,
+    first_401_at      = EXCLUDED.first_401_at,
+    last_401_at       = EXCLUDED.last_401_at,
+    last_accepted_at  = EXCLUDED.last_accepted_at,
+    expires_at        = EXCLUDED.expires_at,
+    last_probe_at     = EXCLUDED.last_probe_at,
+    last_probe_status = EXCLUDED.last_probe_status,
+    updated_at        = EXCLUDED.updated_at;
+
+-- name: DeleteAllSecretStates :exec
+DELETE FROM egress_secret_state;
+
+-- name: ListOpenSecretIssues :many
+SELECT id, secret_name, project_slug, reason_kind, issue, opened_at, resolved_at, resolution
+FROM egress_secret_issue
+WHERE resolved_at IS NULL
+ORDER BY opened_at ASC;
+
+-- name: GetOpenSecretIssue :one
+SELECT id, secret_name, project_slug, reason_kind, issue, opened_at, resolved_at, resolution
+FROM egress_secret_issue
+WHERE secret_name = $1 AND resolved_at IS NULL;
+
+-- name: InsertSecretIssue :exec
+INSERT INTO egress_secret_issue (
+    id, secret_name, project_slug, reason_kind, issue, opened_at
+)
+VALUES ($1, $2, $3, $4, $5, $6);
+
+-- name: ResolveSecretIssue :exec
+UPDATE egress_secret_issue
+SET resolved_at = $2,
+    resolution  = $3
+WHERE id = $1 AND resolved_at IS NULL;
+
+-- name: DeleteAllSecretIssues :exec
+DELETE FROM egress_secret_issue;
+
+-- name: TryAdvisoryXactLock :one
+SELECT pg_try_advisory_xact_lock(sqlc.arg(lock_key)::bigint)::boolean AS acquired;
+
+-- name: AdvisoryXactLock :exec
+SELECT pg_advisory_xact_lock(sqlc.arg(lock_key)::bigint);

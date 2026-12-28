@@ -3,10 +3,13 @@ package contracts_test
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"testing"
 	"time"
 
 	"qits.wohlben.eu/qits-egress-goservice/internal/grants"
+	"qits.wohlben.eu/qits-egress-goservice/internal/proxy"
+	"qits.wohlben.eu/qits-egress-goservice/internal/secrets"
 	"qits.wohlben.eu/qits-egress-goservice/internal/store"
 	"qits.wohlben.eu/qits-egress-goservice/internal/testkit"
 )
@@ -18,6 +21,7 @@ const (
 	stateNoClaudeHeld      = "no claude credential is held"
 	stateAgyHeld           = "an agy credential is held"
 	stateNoAgyHeld         = "no agy credential is held"
+	stateSecretsTracked    = "egress secrets are tracked"
 	contractGrantVersion   = int64(1764061200000)
 	contractGrantVersionS  = "1764061200000"
 )
@@ -45,6 +49,21 @@ func (s *states) reset() {
 		s.t.Fatal(err)
 	}
 	s.env.AgyCreds.Clear()
+	if err := s.env.Repo.ClearSecretStates(ctx); err != nil {
+		s.t.Fatal(err)
+	}
+	if err := s.env.Repo.ClearSecretIssues(ctx); err != nil {
+		s.t.Fatal(err)
+	}
+	s.env.Secrets.SetSecrets(proxy.NewSecretStore(nil))
+	s.env.Secrets.Prober().SetTransport(nil)
+}
+
+func (s *states) adminAuth() string {
+	tok := s.env.Idp.Mint(s.t, []string{"qits:admin"}, map[string]any{
+		"sub": "contract-admin",
+	})
+	return "Bearer " + tok
 }
 
 func (s *states) publisherAuth() string {
@@ -134,6 +153,137 @@ func (s *states) seedAgyCredential() {
 	}
 }
 
+type contractProbeRT func(*http.Request) (*http.Response, error)
+
+func (fn contractProbeRT) RoundTrip(r *http.Request) (*http.Response, error) { return fn(r) }
+
+func (s *states) seedTrackedSecrets() {
+	ctx := context.Background()
+	pDNS := "application:qits-dns-service"
+	appDNS := "qits-dns-service"
+	pGit := "application:qits-githost-goservice"
+	appGit := "qits-githost-goservice"
+	env := "dev"
+	ver := "2026.1201.101010"
+	secHetzner := "HETZNER_DNS"
+	secBackup := "PROJECT_QITS_GITHUB_BACKUP"
+	injBearer := "bearer"
+	slugQits := "qits"
+	probeHetzner := "/v1/zones?per_page=1"
+	provHetzner := "hetzner"
+	descHetzner := "DNS records and ACME TLS certificates via Hetzner Cloud API"
+	urlHetzner := "https://console.hetzner.cloud/"
+	provGitHub := "github"
+	ownerGitHub := "QuicklyIterateTheSoftware"
+	nameGitHub := "qits-backup-QuicklyIterateTheSoftware"
+	descGitHub := "qits-egress backup git push and archive twin rename for project qits"
+	expDays := int32(365)
+
+	table := grants.GrantTable{
+		Version: contractGrantVersion,
+		Routes: []grants.Route{
+			{
+				Principal:       &pDNS,
+				Application:     &appDNS,
+				Environment:     &env,
+				DeployedVersion: &ver,
+				Name:            "hetzner",
+				Target:          "https://api.hetzner.cloud",
+				Secret:          &secHetzner,
+				Inject:          &injBearer,
+				Methods:         []string{"DELETE", "GET", "POST", "PUT"},
+				Probe:           &probeHetzner,
+				Token: &grants.TokenMetadata{
+					Provider:    &provHetzner,
+					Description: &descHetzner,
+					URL:         &urlHetzner,
+				},
+			},
+			{
+				Principal:       &pGit,
+				Application:     &appGit,
+				Environment:     &env,
+				DeployedVersion: &ver,
+				Name:            "project-qits-backup-api",
+				Target:          "https://api.github.com/repos/QuicklyIterateTheSoftware",
+				Secret:          &secBackup,
+				Inject:          &injBearer,
+				Methods:         []string{"GET", "PATCH"},
+				ProjectSlug:     &slugQits,
+				Token: &grants.TokenMetadata{
+					Provider:    &provGitHub,
+					Owner:       &ownerGitHub,
+					Name:        &nameGitHub,
+					Description: &descGitHub,
+					ExpiresIn:   &expDays,
+					Permissions: []string{"administration:write", "contents:write"},
+				},
+			},
+		},
+		Refused: []grants.Refused{},
+	}
+	raw, err := json.Marshal(table)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	if _, err := s.env.Repo.StoreGrantTable(ctx, contractGrantVersion, raw, "application:qits-deployments"); err != nil {
+		s.t.Fatal(err)
+	}
+	s.env.Grants.Adopt(table)
+
+	s.env.Secrets.SetSecrets(proxy.NewSecretStore(map[string]string{
+		secHetzner: "contract-hetzner-token",
+		secBackup:  "contract-github-backup-token",
+	}))
+	s.env.Secrets.Prober().SetTransport(contractProbeRT(func(r *http.Request) (*http.Response, error) {
+		h := http.Header{}
+		if r.URL.Host == "api.github.com" {
+			h.Set("GitHub-Authentication-Token-Expiration", "2030-12-01 00:00:00 UTC")
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     h,
+			Body:       http.NoBody,
+		}, nil
+	}))
+
+	tOK := time.Date(2026, 12, 28, 10, 0, 0, 0, time.UTC)
+	tFirst401 := time.Date(2026, 12, 28, 11, 0, 0, 0, time.UTC)
+	tLast401 := time.Date(2026, 12, 28, 11, 10, 0, 0, time.UTC)
+	probeOK := int32(200)
+	if err := s.env.Repo.UpsertSecretStateFull(ctx, store.SecretState{
+		SecretName:      secHetzner,
+		Configured:      true,
+		Consecutive401:  0,
+		LastAcceptedAt:  &tOK,
+		LastProbeAt:     &tOK,
+		LastProbeStatus: &probeOK,
+		UpdatedAt:       tOK,
+	}); err != nil {
+		s.t.Fatal(err)
+	}
+	if err := s.env.Repo.UpsertSecretStateFull(ctx, store.SecretState{
+		SecretName:     secBackup,
+		Configured:     true,
+		Consecutive401: 3,
+		First401At:     &tFirst401,
+		Last401At:      &tLast401,
+		UpdatedAt:      tLast401,
+	}); err != nil {
+		s.t.Fatal(err)
+	}
+	if err := s.env.Repo.InsertSecretIssue(ctx, store.SecretIssue{
+		ID:          "00000000-0000-4000-8000-000000000042",
+		SecretName:  secBackup,
+		ProjectSlug: "qits",
+		ReasonKind:  secrets.ReasonRefused,
+		Issue:       "qits-42",
+		OpenedAt:    tLast401,
+	}); err != nil {
+		s.t.Fatal(err)
+	}
+}
+
 func (s *states) handlers() map[string]func() stateResult {
 	return map[string]func() stateResult{
 		stateGrantTableHeld: func() stateResult {
@@ -169,6 +319,12 @@ func (s *states) handlers() map[string]func() stateResult {
 		stateNoAgyHeld: func() stateResult {
 			return stateResult{params: map[string]any{
 				"authorization": s.runnerAuth(),
+			}}
+		},
+		stateSecretsTracked: func() stateResult {
+			s.seedTrackedSecrets()
+			return stateResult{params: map[string]any{
+				"authorization": s.adminAuth(),
 			}}
 		},
 	}

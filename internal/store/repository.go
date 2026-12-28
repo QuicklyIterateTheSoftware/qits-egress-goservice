@@ -19,6 +19,9 @@ const (
 	ClaudeCredentialRowID int16 = 1
 	// AgyCredentialRowID is the singleton primary key in egress_agy_credential.
 	AgyCredentialRowID int16 = 1
+
+	// secretIssuesLockKey is the PostgreSQL advisory lock key coordinating issue sweeps across replicas.
+	secretIssuesLockKey int64 = 0x5149545345475345 // "QITSEGSE"
 )
 
 // StoreOutcome is the result of a conditional grant-table upsert.
@@ -150,11 +153,19 @@ const (
 type Repository struct {
 	pool *db.Pool
 	q    *Queries
+	inTx bool
 }
 
 // NewRepository constructs a Repository backed by pool.
 func NewRepository(pool *db.Pool) *Repository {
 	return &Repository{pool: pool, q: New(pool)}
+}
+
+func (r *Repository) run(ctx context.Context, fn func(context.Context) error) error {
+	if r.inTx {
+		return fn(ctx)
+	}
+	return db.Retry(ctx, fn)
 }
 
 // GrantTableVersion returns the held grant-table version, or ok=false when none is held.
@@ -540,6 +551,356 @@ func (r *Repository) ClearAgyCredential(ctx context.Context) error {
 	return db.Retry(ctx, func(ctx context.Context) error {
 		return r.q.DeleteAgyCredential(ctx, AgyCredentialRowID)
 	})
+}
+
+// SecretState is the persisted health/observation state of one egress secret (qits-5777).
+// ValueSHA256 is strictly internal to PostgreSQL (rotation detection only) and omitted from String().
+type SecretState struct {
+	SecretName      string
+	ValueSHA256     *string
+	Configured      bool
+	Consecutive401  int32
+	First401At      *time.Time
+	Last401At       *time.Time
+	LastAcceptedAt  *time.Time
+	ExpiresAt       *time.Time
+	LastProbeAt     *time.Time
+	LastProbeStatus *int32
+	UpdatedAt       time.Time
+}
+
+// String never prints value_sha256.
+func (s SecretState) String() string {
+	return fmt.Sprintf("SecretState[name=%s, configured=%t, consecutive401=%d]", s.SecretName, s.Configured, s.Consecutive401)
+}
+
+// SecretIssue is one issue row filed in qits-projects for an egress secret (qits-5777).
+type SecretIssue struct {
+	ID          string
+	SecretName  string
+	ProjectSlug string
+	ReasonKind  string
+	Issue       string
+	OpenedAt    time.Time
+	ResolvedAt  *time.Time
+	Resolution  *string
+}
+
+// ListSecretStates returns every tracked secret state ordered by secret_name.
+func (r *Repository) ListSecretStates(ctx context.Context) ([]SecretState, error) {
+	var out []SecretState
+	err := r.run(ctx, func(ctx context.Context) error {
+		rows, err := r.q.ListSecretStates(ctx)
+		if err != nil {
+			return err
+		}
+		out = make([]SecretState, len(rows))
+		for i, row := range rows {
+			out[i] = toSecretState(row)
+		}
+		return nil
+	})
+	return out, err
+}
+
+// GetSecretState returns the persisted state of secretName, or nil if none exists.
+func (r *Repository) GetSecretState(ctx context.Context, secretName string) (*SecretState, error) {
+	var out *SecretState
+	err := r.run(ctx, func(ctx context.Context) error {
+		row, err := r.q.GetSecretState(ctx, secretName)
+		if errors.Is(err, pgx.ErrNoRows) {
+			out = nil
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		s := toSecretState(row)
+		out = &s
+		return nil
+	})
+	return out, err
+}
+
+// SyncSecretConfig records the current env-configured presence and internal SHA-256 hash of
+// secretName. When value_sha256 changed from what PostgreSQL held, stale 401 and expiry state
+// is cleared; returns rotated=true when the secret is now configured with a different hash.
+func (r *Repository) SyncSecretConfig(ctx context.Context, secretName string, configured bool, valueSHA256 *string, now time.Time) (bool, error) {
+	var rotated bool
+	err := r.run(ctx, func(ctx context.Context) error {
+		tx, err := r.pool.Begin(ctx)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback(ctx)
+
+		qtx := r.q.WithTx(tx)
+		row, err := qtx.GetSecretStateForUpdate(ctx, secretName)
+		if errors.Is(err, pgx.ErrNoRows) {
+			if err := qtx.InsertSecretStateConfig(ctx, InsertSecretStateConfigParams{
+				SecretName:  secretName,
+				ValueSha256: valueSHA256,
+				Configured:  configured,
+				UpdatedAt:   ts(now),
+			}); err != nil {
+				return err
+			}
+			rotated = false
+			return tx.Commit(ctx)
+		}
+		if err != nil {
+			return err
+		}
+
+		prevHash := derefStr(row.ValueSha256)
+		nextHash := derefStr(valueSHA256)
+		if prevHash != nextHash {
+			if err := qtx.UpdateSecretStateRotated(ctx, UpdateSecretStateRotatedParams{
+				SecretName:  secretName,
+				ValueSha256: valueSHA256,
+				Configured:  configured,
+				UpdatedAt:   ts(now),
+			}); err != nil {
+				return err
+			}
+			rotated = configured && nextHash != ""
+			return tx.Commit(ctx)
+		}
+
+		if row.Configured != configured {
+			if err := qtx.UpdateSecretStateConfigured(ctx, UpdateSecretStateConfiguredParams{
+				SecretName: secretName,
+				Configured: configured,
+				UpdatedAt:  ts(now),
+			}); err != nil {
+				return err
+			}
+		}
+		rotated = false
+		return tx.Commit(ctx)
+	})
+	return rotated, err
+}
+
+// RecordSecretAccepted records an upstream 2xx acceptance for secretName.
+func (r *Repository) RecordSecretAccepted(ctx context.Context, secretName string, at time.Time, expiresAt *time.Time) error {
+	return r.run(ctx, func(ctx context.Context) error {
+		return r.q.RecordSecretAccepted(ctx, RecordSecretAcceptedParams{
+			SecretName:     secretName,
+			LastAcceptedAt: ts(at),
+			ExpiresAt:      tsPtr(expiresAt),
+		})
+	})
+}
+
+// RecordSecret401 increments the consecutive 401 counter and updates 401 timestamps.
+func (r *Repository) RecordSecret401(ctx context.Context, secretName string, delta int32, firstAt, lastAt time.Time) error {
+	return r.run(ctx, func(ctx context.Context) error {
+		return r.q.RecordSecret401(ctx, RecordSecret401Params{
+			SecretName:     secretName,
+			Consecutive401: delta,
+			First401At:     ts(firstAt),
+			Last401At:      ts(lastAt),
+		})
+	})
+}
+
+// RecordSecretProbe records the outcome of probing the stored secret value.
+func (r *Repository) RecordSecretProbe(ctx context.Context, secretName string, at time.Time, status int32, accepted bool, expiresAt *time.Time) error {
+	st := status
+	return r.run(ctx, func(ctx context.Context) error {
+		if accepted {
+			return r.q.RecordSecretProbeAccepted(ctx, RecordSecretProbeAcceptedParams{
+				SecretName:      secretName,
+				LastAcceptedAt:  ts(at),
+				ExpiresAt:       tsPtr(expiresAt),
+				LastProbeStatus: &st,
+			})
+		}
+		return r.q.RecordSecretProbeOther(ctx, RecordSecretProbeOtherParams{
+			SecretName:      secretName,
+			LastProbeAt:     ts(at),
+			LastProbeStatus: &st,
+		})
+	})
+}
+
+// UpsertSecretStateFull writes a complete secret state row (used in tests/provider states).
+func (r *Repository) UpsertSecretStateFull(ctx context.Context, s SecretState) error {
+	return r.run(ctx, func(ctx context.Context) error {
+		return r.q.UpsertSecretStateFull(ctx, UpsertSecretStateFullParams{
+			SecretName:      s.SecretName,
+			ValueSha256:     s.ValueSHA256,
+			Configured:      s.Configured,
+			Consecutive401:  s.Consecutive401,
+			First401At:      tsPtr(s.First401At),
+			Last401At:       tsPtr(s.Last401At),
+			LastAcceptedAt:  tsPtr(s.LastAcceptedAt),
+			ExpiresAt:       tsPtr(s.ExpiresAt),
+			LastProbeAt:     tsPtr(s.LastProbeAt),
+			LastProbeStatus: s.LastProbeStatus,
+			UpdatedAt:       ts(s.UpdatedAt),
+		})
+	})
+}
+
+// ClearSecretStates deletes all egress_secret_state rows (tests/provider states).
+func (r *Repository) ClearSecretStates(ctx context.Context) error {
+	return r.run(ctx, func(ctx context.Context) error {
+		return r.q.DeleteAllSecretStates(ctx)
+	})
+}
+
+// ListOpenSecretIssues returns every currently unresolved secret issue.
+func (r *Repository) ListOpenSecretIssues(ctx context.Context) ([]SecretIssue, error) {
+	var out []SecretIssue
+	err := r.run(ctx, func(ctx context.Context) error {
+		rows, err := r.q.ListOpenSecretIssues(ctx)
+		if err != nil {
+			return err
+		}
+		out = make([]SecretIssue, len(rows))
+		for i, row := range rows {
+			out[i] = toSecretIssue(row)
+		}
+		return nil
+	})
+	return out, err
+}
+
+// GetOpenSecretIssue returns the single open issue for secretName, or nil if none exists.
+func (r *Repository) GetOpenSecretIssue(ctx context.Context, secretName string) (*SecretIssue, error) {
+	var out *SecretIssue
+	err := r.run(ctx, func(ctx context.Context) error {
+		row, err := r.q.GetOpenSecretIssue(ctx, secretName)
+		if errors.Is(err, pgx.ErrNoRows) {
+			out = nil
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		iss := toSecretIssue(row)
+		out = &iss
+		return nil
+	})
+	return out, err
+}
+
+// InsertSecretIssue inserts a newly filed secret issue row.
+func (r *Repository) InsertSecretIssue(ctx context.Context, issue SecretIssue) error {
+	return r.run(ctx, func(ctx context.Context) error {
+		return r.q.InsertSecretIssue(ctx, InsertSecretIssueParams{
+			ID:          issue.ID,
+			SecretName:  issue.SecretName,
+			ProjectSlug: issue.ProjectSlug,
+			ReasonKind:  issue.ReasonKind,
+			Issue:       issue.Issue,
+			OpenedAt:    ts(issue.OpenedAt),
+		})
+	})
+}
+
+// ResolveSecretIssue marks an open issue row resolved.
+func (r *Repository) ResolveSecretIssue(ctx context.Context, id string, at time.Time, resolution string) error {
+	res := resolution
+	return r.run(ctx, func(ctx context.Context) error {
+		return r.q.ResolveSecretIssue(ctx, ResolveSecretIssueParams{
+			ID:         id,
+			ResolvedAt: ts(at),
+			Resolution: &res,
+		})
+	})
+}
+
+// ClearSecretIssues deletes all egress_secret_issue rows (tests/provider states).
+func (r *Repository) ClearSecretIssues(ctx context.Context) error {
+	return r.run(ctx, func(ctx context.Context) error {
+		return r.q.DeleteAllSecretIssues(ctx)
+	})
+}
+
+// WithSecretIssuesLock runs fn inside a transaction holding the PostgreSQL advisory lock for
+// secret issue reconciliation so multiple replicas never double-file. When tryOnly is true,
+// returns (false, nil) immediately if another replica holds the lock.
+func (r *Repository) WithSecretIssuesLock(
+	ctx context.Context,
+	tryOnly bool,
+	fn func(ctx context.Context, txRepo *Repository) error,
+) (bool, error) {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback(ctx)
+
+	qtx := r.q.WithTx(tx)
+	if tryOnly {
+		acquired, err := qtx.TryAdvisoryXactLock(ctx, secretIssuesLockKey)
+		if err != nil {
+			return false, err
+		}
+		if !acquired {
+			return false, nil
+		}
+	} else {
+		if err := qtx.AdvisoryXactLock(ctx, secretIssuesLockKey); err != nil {
+			return false, err
+		}
+	}
+
+	txRepo := &Repository{pool: r.pool, q: qtx, inTx: true}
+	if err := fn(ctx, txRepo); err != nil {
+		return true, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return true, err
+	}
+	return true, nil
+}
+
+func toSecretState(row EgressSecretState) SecretState {
+	return SecretState{
+		SecretName:      row.SecretName,
+		ValueSHA256:     row.ValueSha256,
+		Configured:      row.Configured,
+		Consecutive401:  row.Consecutive401,
+		First401At:      fromTS(row.First401At),
+		Last401At:       fromTS(row.Last401At),
+		LastAcceptedAt:  fromTS(row.LastAcceptedAt),
+		ExpiresAt:       fromTS(row.ExpiresAt),
+		LastProbeAt:     fromTS(row.LastProbeAt),
+		LastProbeStatus: row.LastProbeStatus,
+		UpdatedAt:       row.UpdatedAt.Time.UTC(),
+	}
+}
+
+func toSecretIssue(row EgressSecretIssue) SecretIssue {
+	return SecretIssue{
+		ID:          row.ID,
+		SecretName:  row.SecretName,
+		ProjectSlug: row.ProjectSlug,
+		ReasonKind:  row.ReasonKind,
+		Issue:       row.Issue,
+		OpenedAt:    row.OpenedAt.Time.UTC(),
+		ResolvedAt:  fromTS(row.ResolvedAt),
+		Resolution:  row.Resolution,
+	}
+}
+
+func fromTS(v pgtype.Timestamptz) *time.Time {
+	if !v.Valid {
+		return nil
+	}
+	t := v.Time.UTC()
+	return &t
+}
+
+func derefStr(p *string) string {
+	if p == nil {
+		return ""
+	}
+	return *p
 }
 
 func toAgyCredential(row EgressAgyCredential) AgyCredential {

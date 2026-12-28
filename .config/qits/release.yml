@@ -19,3 +19,4 @@ contracts:
   pacts:
     qits-idp-service: { packages: [maven] }
     qits-certificates-service: { packages: [maven] }
+    qits-projects-goservice: { packages: [maven] }

@@ -82,6 +82,52 @@
           "cardinality": "single"
         }
       ]
+    },
+    {
+      "entity": "qits.wohlben.eu/qits-egress-goservice/internal/store.EgressSecretIssue",
+      "table": "egress_secret_issue",
+      "marking": "domain",
+      "reason": null,
+      "projectionOf": null,
+      "knownGap": null,
+      "dtos": [],
+      "operations": [
+        {
+          "operationId": "listEgressSecrets",
+          "method": "GET",
+          "path": "/egress/api/secrets",
+          "dto": "EgressSecretList",
+          "kind": "schema",
+          "cardinality": "single"
+        }
+      ]
+    },
+    {
+      "entity": "qits.wohlben.eu/qits-egress-goservice/internal/store.EgressSecretState",
+      "table": "egress_secret_state",
+      "marking": "domain",
+      "reason": null,
+      "projectionOf": null,
+      "knownGap": null,
+      "dtos": [],
+      "operations": [
+        {
+          "operationId": "listEgressSecrets",
+          "method": "GET",
+          "path": "/egress/api/secrets",
+          "dto": "EgressSecretList",
+          "kind": "schema",
+          "cardinality": "single"
+        },
+        {
+          "operationId": "testEgressSecret",
+          "method": "POST",
+          "path": "/egress/api/secrets/{secret}/test",
+          "dto": "TestEgressSecretResponse",
+          "kind": "schema",
+          "cardinality": "single"
+        }
+      ]
     }
   ]
 }

@@ -94,6 +94,16 @@ type Config struct {
 	AgyReread        time.Duration
 	AgyTimeout       time.Duration
 
+	// Secret observation, probing & issue filing (qits-5777)
+	ProjectsURL                string
+	SecretIssuesEnabled        bool
+	SecretIssuesProject        string
+	SecretRefusedThreshold     int
+	SecretIssueConfirm         time.Duration
+	SecretExpiryWarning        time.Duration
+	SecretIssuesSweep          time.Duration
+	SecretOpenIssueProbe       time.Duration
+
 	// Shutdown
 	ShutdownDelay   time.Duration
 	ShutdownTimeout time.Duration
@@ -290,6 +300,15 @@ func Load() (Config, error) {
 		AgyRefreshMargin: dur("QITS_EGRESS_AGY_REFRESH_MARGIN", 10*time.Minute),
 		AgyReread:        dur("QITS_EGRESS_AGY_REREAD", 30*time.Second),
 		AgyTimeout:       dur("QITS_EGRESS_AGY_TIMEOUT", 30*time.Second),
+
+		ProjectsURL:            strings.TrimRight(getEnv("QITS_EGRESS_PROJECTS_URL", "https://projects.qits."+domain+"/projects"), "/"),
+		SecretIssuesEnabled:    boolEnv("QITS_EGRESS_SECRET_ISSUES_ENABLED", true),
+		SecretIssuesProject:    getEnv("QITS_EGRESS_SECRET_ISSUES_PROJECT", "qits"),
+		SecretRefusedThreshold: intEnv("QITS_EGRESS_SECRET_REFUSED_THRESHOLD", 3),
+		SecretIssueConfirm:     dur("QITS_EGRESS_SECRET_ISSUE_CONFIRM", 5*time.Minute),
+		SecretExpiryWarning:    dur("QITS_EGRESS_SECRET_EXPIRY_WARNING", 168*time.Hour),
+		SecretIssuesSweep:      dur("QITS_EGRESS_SECRET_ISSUES_SWEEP", 5*time.Minute),
+		SecretOpenIssueProbe:   dur("QITS_EGRESS_SECRET_OPEN_ISSUE_PROBE", 15*time.Minute),
 
 		ShutdownDelay:   dur("QITS_EGRESS_SHUTDOWN_DELAY", 10*time.Second),
 		ShutdownTimeout: dur("QITS_EGRESS_SHUTDOWN_TIMEOUT", 5*time.Minute),

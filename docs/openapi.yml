@@ -108,6 +108,110 @@ components:
         held:
           type: boolean
           description: Always true.
+    EgressSecretDto:
+      type: object
+      description: "State and replacement metadata of one declared egress secret — never carries a secret value or hash."
+      required:
+      - name
+      - shortName
+      - projectSlug
+      - settingKey
+      - command
+      - configured
+      - status
+      - consecutive401
+      - first401At
+      - last401At
+      - lastAcceptedAt
+      - expiresAt
+      - lastProbeAt
+      - lastProbeStatus
+      - openIssue
+      - routes
+      - provider
+      - description
+      - createTokenUrl
+      - createTokenNote
+      - permissions
+      properties:
+        name:
+          type: string
+        shortName:
+          type: string
+        projectSlug:
+          type: [string, "null"]
+        settingKey:
+          type: string
+        command:
+          type: string
+        configured:
+          type: boolean
+        status:
+          type: string
+          enum: [OK, EXPIRING, REFUSED, MISSING, UNKNOWN]
+        consecutive401:
+          type: integer
+          format: int32
+        first401At:
+          type: [string, "null"]
+          format: date-time
+        last401At:
+          type: [string, "null"]
+          format: date-time
+        lastAcceptedAt:
+          type: [string, "null"]
+          format: date-time
+        expiresAt:
+          type: [string, "null"]
+          format: date-time
+        lastProbeAt:
+          type: [string, "null"]
+          format: date-time
+        lastProbeStatus:
+          type: [integer, "null"]
+          format: int32
+        openIssue:
+          type: [string, "null"]
+        routes:
+          type: array
+          items:
+            $ref: "#/components/schemas/EgressSecretRouteDto"
+        provider:
+          type: [string, "null"]
+        description:
+          type: [string, "null"]
+        createTokenUrl:
+          type: [string, "null"]
+        createTokenNote:
+          type: [string, "null"]
+        permissions:
+          type: array
+          items:
+            type: string
+    EgressSecretList:
+      type: object
+      required: [secrets]
+      properties:
+        secrets:
+          type: array
+          items:
+            $ref: "#/components/schemas/EgressSecretDto"
+    EgressSecretRouteDto:
+      type: object
+      required: [principal, name, target, inject, methods]
+      properties:
+        principal:
+          type: string
+        name:
+          type: string
+        target:
+          type: string
+        inject:
+          type: string
+        methods:
+          type: array
+          items:
+            type: string
     Error:
       type: object
       required: [error]
@@ -183,6 +287,14 @@ components:
           type: array
           items:
             type: string
+        projectSlug:
+          type: [string, "null"]
+        probe:
+          type: [string, "null"]
+        token:
+          oneOf:
+          - $ref: "#/components/schemas/TokenMetadata"
+          - type: "null"
     Instant:
       type: string
       format: date-time
@@ -242,6 +354,60 @@ components:
           type: [array, "null"]
           items:
             type: string
+        projectSlug:
+          type: [string, "null"]
+        probe:
+          type: [string, "null"]
+        token:
+          oneOf:
+          - $ref: "#/components/schemas/TokenMetadata"
+          - type: "null"
+    TestEgressSecretRequest:
+      type: object
+      description: "Test either a candidate secret value before storing it or the currently stored secret (mutually exclusive)."
+      properties:
+        value:
+          type: [string, "null"]
+        stored:
+          type: [boolean, "null"]
+    TestEgressSecretResponse:
+      type: object
+      required: [accepted, status, target, detail, expiresAt]
+      properties:
+        accepted:
+          type: boolean
+        status:
+          type: integer
+          format: int32
+        target:
+          type: string
+        detail:
+          type: string
+        expiresAt:
+          type: [string, "null"]
+          format: date-time
+    TokenMetadata:
+      type: object
+      properties:
+        provider:
+          type: [string, "null"]
+        owner:
+          type: [string, "null"]
+        name:
+          type: [string, "null"]
+        description:
+          type: [string, "null"]
+        expiresIn:
+          type: [integer, "null"]
+          format: int32
+        permissions:
+          type: [array, "null"]
+          items:
+            type: string
+        url:
+          type: [string, "null"]
+        note:
+          type: [string, "null"]
   securitySchemes:
     SecurityScheme:
       type: openIdConnect
@@ -469,6 +635,121 @@ paths:
         - qits:admin-agent
         - qits:desk-admin
         - qits:agent
+  /egress/api/secrets:
+    get:
+      summary: "List declared egress secrets, their health state, open issue, and replacement metadata — never a secret value"
+      operationId: listEgressSecrets
+      x-qits-action:
+        version: 1
+        command: egress secrets list
+        summary: "List every egress secret declared in the adopted grant table, its status, expiry, open issue, and replacement command — never a secret value."
+        notes:
+        - "Filter to one project with --project <slug>."
+        - "Replace a secret with `qits egress secrets set <SECRET>` (add `--project <slug>` for a project secret)."
+        examples:
+        - "qits egress secrets list"
+        - "qits egress secrets list --project qits"
+        - "qits egress secrets list -o json"
+        args:
+          project: { option: --project }
+        output:
+          rows: secrets
+          columns:
+          - name
+          - status
+          - configured
+          - expiresAt
+          - openIssue
+          - command
+      parameters:
+      - name: project
+        in: query
+        required: false
+        description: Filter to secrets belonging to this project slug.
+        schema:
+          type: string
+      responses:
+        "200":
+          description: The declared secrets and their observed state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EgressSecretList"
+        "401":
+          description: Not Authorized
+        "403":
+          description: Not Allowed
+      tags:
+      - Egress Secrets Resource
+      security:
+      - SecurityScheme:
+        - qits:system
+        - qits:admin
+        - qits:admin-agent
+        - qits:desk-admin
+        - qits:agent
+  /egress/api/secrets/{secret}/test:
+    post:
+      summary: "Probe an adopted egress secret's target with a candidate value or the stored secret (admins and system only)"
+      operationId: testEgressSecret
+      parameters:
+      - name: secret
+        in: path
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TestEgressSecretRequest"
+        required: true
+      responses:
+        "200":
+          description: The upstream target answered the probe
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TestEgressSecretResponse"
+        "400":
+          description: Provide either a non-empty value or stored=true, not both
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          description: Not Authorized
+        "403":
+          description: Not Allowed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: Secret not declared in the adopted grant table
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "422":
+          description: stored=true was requested for an unconfigured secret
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "502":
+          description: The upstream target could not be reached
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+      tags:
+      - Egress Secrets Resource
+      security:
+      - SecurityScheme:
+        - qits:admin
+        - qits:admin-agent
+        - qits:system
   /egress/api/forward:
     get:
       summary: "A WebSocket spliced to the egress proxy, under the caller's name"

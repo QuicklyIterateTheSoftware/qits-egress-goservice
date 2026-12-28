@@ -16,7 +16,10 @@
         "GET",
         "POST",
         "PUT"
-      ]
+      ],
+      "projectSlug": null,
+      "probe": null,
+      "token": null
     }
   ],
   "refused": []

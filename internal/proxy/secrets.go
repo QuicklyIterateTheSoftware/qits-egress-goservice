@@ -1,7 +1,10 @@
 package proxy
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
+	"sort"
 	"strings"
 )
 
@@ -48,6 +51,36 @@ func (s *SecretStore) Get(name string) (string, bool) {
 	}
 	v, ok := s.values[name]
 	return v, ok
+}
+
+// Has reports whether a non-blank value is configured for name.
+func (s *SecretStore) Has(name string) bool {
+	_, ok := s.Get(name)
+	return ok
+}
+
+// Names returns all configured secret names in sorted order.
+func (s *SecretStore) Names() []string {
+	if s == nil || len(s.values) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(s.values))
+	for k := range s.values {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// SHA256Hex returns the lowercase hex SHA-256 digest of the configured secret value.
+// Strictly internal for rotation detection in PostgreSQL; never serialize or log this digest.
+func (s *SecretStore) SHA256Hex(name string) (string, bool) {
+	v, ok := s.Get(name)
+	if !ok {
+		return "", false
+	}
+	sum := sha256.Sum256([]byte(v))
+	return hex.EncodeToString(sum[:]), true
 }
 
 // String never exposes secret values.

@@ -23,9 +23,11 @@ import (
 
 	certificatesgoldenmasters "qits.wohlben.eu/qits-certificates-golden-masters"
 	"qits.wohlben.eu/qits-egress-goservice/internal/identity"
+	"qits.wohlben.eu/qits-egress-goservice/internal/peers"
 	"qits.wohlben.eu/qits-egress-goservice/internal/testkit"
 	"qits.wohlben.eu/qits-egress-goservice/internal/tlsleaf"
 	idpgoldenmasters "qits.wohlben.eu/qits-idp-golden-masters"
+	projectsgoldenmasters "qits.wohlben.eu/qits-projects-goservice-golden-masters"
 	"qits.wohlben.eu/qits-integrations-golib/auth"
 	"qits.wohlben.eu/qits-integrations-golib/contracts"
 	"qits.wohlben.eu/qits-integrations-golib/tlscert"
@@ -213,11 +215,97 @@ func ownPacts(t *testing.T) []contracts.ConsumerPact {
 		},
 	)
 
+	// 5. Service-owned Projects pact (POST /projects/api/work, /comments, /status for secret issues)
+	projectsMasters := contracts.MustReadGoldenMasters(t, projectsgoldenmasters.FS, "qits-projects-goservice")
+	projectsOwnPact := projectsMasters.Pact(t, decl.Repository, nil,
+		contracts.GoldenRow{
+			Trigger:     contracts.OnSchedule("the egress secret issue sweep"),
+			State:       "a released request whose deploy is held for a ticket",
+			OperationID: "createWork",
+			Client:      "internal/peers.ProjectsClient.CreateIssueWithRelated",
+			Consumes:    []string{"qualifiedId"},
+			Call: func(ctx context.Context, base string, op contracts.Operation) error {
+				var req struct {
+					Title       string `json:"title"`
+					Description string `json:"description"`
+				}
+				if err := json.Unmarshal(op.Body, &req); err != nil {
+					return err
+				}
+				c := &peers.ProjectsClient{
+					BaseURL: base + "/projects",
+					Client:  http.DefaultClient,
+				}
+				qid, err := c.CreateIssueWithRelated(ctx, op.Params["projectId"], req.Title, req.Description, op.Params["qualifiedId"])
+				if err != nil {
+					return err
+				}
+				if qid == "" {
+					return errors.New("expected qualifiedId")
+				}
+				return nil
+			},
+		},
+		contracts.GoldenRow{
+			Trigger:     contracts.OnSchedule("the egress secret issue sweep"),
+			State:       "a ticket with a comment",
+			OperationID: "addWorkComment",
+			Client:      "internal/peers.ProjectsClient.Comment",
+			Call: func(ctx context.Context, base string, op contracts.Operation) error {
+				var req struct {
+					Body string `json:"body"`
+				}
+				if err := json.Unmarshal(op.Body, &req); err != nil {
+					return err
+				}
+				c := &peers.ProjectsClient{
+					BaseURL: base + "/projects",
+					Client:  http.DefaultClient,
+				}
+				ok, err := c.Comment(ctx, op.Params["qualifiedId"], req.Body)
+				if err != nil {
+					return err
+				}
+				if !ok {
+					return errors.New("expected comment 200")
+				}
+				return nil
+			},
+		},
+		contracts.GoldenRow{
+			Trigger:     contracts.OnSchedule("the egress secret issue sweep"),
+			State:       "a project with an open issue",
+			OperationID: "setWorkStatus",
+			Client:      "internal/peers.ProjectsClient.Resolve",
+			Call: func(ctx context.Context, base string, op contracts.Operation) error {
+				var req struct {
+					Reason string `json:"reason"`
+				}
+				if err := json.Unmarshal(op.Body, &req); err != nil {
+					return err
+				}
+				c := &peers.ProjectsClient{
+					BaseURL: base + "/projects",
+					Client:  http.DefaultClient,
+				}
+				ok, err := c.Resolve(ctx, op.Params["qualifiedId"], req.Reason)
+				if err != nil {
+					return err
+				}
+				if !ok {
+					return errors.New("expected resolve 200")
+				}
+				return nil
+			},
+		},
+	)
+
 	return []contracts.ConsumerPact{
 		idpLibPact,
 		idpExchangePact,
 		certsLibPact,
 		certsOwnPact,
+		projectsOwnPact,
 	}
 }
 
@@ -234,6 +322,7 @@ func TestEveryCallHasAPact(t *testing.T) {
 			"internal/agy.TokenEndpoint.Refresh":           "third-party Google OAuth2 token endpoint (oauth2.googleapis.com), not a qits service",
 			"internal/claude.TokenEndpoint.Refresh":        "third-party Anthropic OAuth token endpoint (platform.claude.com), not a qits service",
 			"internal/proxy.EgressProxy.roundTripAndWrite": "egress proxy forwards caller requests to third-party targets and caller-selected platform routes, not a fixed qits service contract",
+			"internal/secrets.Prober.Probe":                "probes third-party upstream targets declared in adopted egress grant routes (e.g. api.github.com, api.hetzner.cloud), not a qits service",
 			"trust.NewAnchors":                             "qits-integrations-golib/trust has no pact kit yet; GET /certificates/api/anchors is already pacted via internal/tlsleaf.FetchAnchorsJSON",
 		},
 	})

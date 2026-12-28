@@ -28,17 +28,44 @@ func (t *GrantTable) Normalize() {
 	}
 }
 
+// TokenMetadata is optional token-creation metadata declared alongside an egress route (qits-5777).
+type TokenMetadata struct {
+	Provider    *string  `json:"provider,omitempty"`
+	Owner       *string  `json:"owner,omitempty"`
+	Name        *string  `json:"name,omitempty"`
+	Description *string  `json:"description,omitempty"`
+	ExpiresIn   *int32   `json:"expiresIn,omitempty"`
+	Permissions []string `json:"permissions,omitempty"`
+	URL         *string  `json:"url,omitempty"`
+	Note        *string  `json:"note,omitempty"`
+}
+
+// Clone returns a deep copy of TokenMetadata (or nil).
+func (m *TokenMetadata) Clone() *TokenMetadata {
+	if m == nil {
+		return nil
+	}
+	cp := *m
+	if m.Permissions != nil {
+		cp.Permissions = append([]string(nil), m.Permissions...)
+	}
+	return &cp
+}
+
 // Route is one declared route in the pushed grant table.
 type Route struct {
-	Principal       *string  `json:"principal"`
-	Application     *string  `json:"application"`
-	Environment     *string  `json:"environment"`
-	DeployedVersion *string  `json:"deployedVersion"`
-	Name            string   `json:"name"`
-	Target          string   `json:"target"`
-	Secret          *string  `json:"secret"`
-	Inject          *string  `json:"inject"`
-	Methods         []string `json:"methods"`
+	Principal       *string        `json:"principal"`
+	Application     *string        `json:"application"`
+	Environment     *string        `json:"environment"`
+	DeployedVersion *string        `json:"deployedVersion"`
+	Name            string         `json:"name"`
+	Target          string         `json:"target"`
+	Secret          *string        `json:"secret"`
+	Inject          *string        `json:"inject"`
+	Methods         []string       `json:"methods"`
+	ProjectSlug     *string        `json:"projectSlug,omitempty"`
+	Probe           *string        `json:"probe,omitempty"`
+	Token           *TokenMetadata `json:"token,omitempty"`
 }
 
 // Normalize applies principal fallback ("application:<app>") and non-nil methods.

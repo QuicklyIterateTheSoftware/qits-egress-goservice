@@ -39,15 +39,21 @@ type CompiledRoute struct {
 	Principal       string
 	Name            string
 	Methods         map[string]struct{}
+	MethodsList     []string
 	Platform        string // non-empty for platform:<label> routes
 	SSL             bool
 	Host            string
 	Port            int // -1 when default port
 	BasePath        string
+	TargetRaw       string
 	Secret          string
+	InjectRaw       string
 	InjectHeader    string
 	InjectPrefix    string
 	InjectBasicUser string
+	ProjectSlug     string
+	Probe           string
+	Token           *TokenMetadata
 	Problem         string
 	TargetProblem   string
 }
@@ -98,11 +104,25 @@ func Compile(r Route, platformOrigin string, allowPlainHTTP bool) *CompiledRoute
 		principal = *r.Principal
 	}
 	methods := make(map[string]struct{}, len(r.Methods))
+	var methodsList []string
 	for _, m := range r.Methods {
 		m = strings.ToUpper(strings.TrimSpace(m))
 		if m != "" {
-			methods[m] = struct{}{}
+			if _, seen := methods[m]; !seen {
+				methods[m] = struct{}{}
+				methodsList = append(methodsList, m)
+			}
 		}
+	}
+	sort.Strings(methodsList)
+
+	projectSlug := ""
+	if r.ProjectSlug != nil {
+		projectSlug = strings.TrimSpace(*r.ProjectSlug)
+	}
+	probe := ""
+	if r.Probe != nil {
+		probe = strings.TrimSpace(*r.Probe)
 	}
 
 	if strings.HasPrefix(r.Target, "platform:") {
@@ -193,14 +213,20 @@ func Compile(r Route, platformOrigin string, allowPlainHTTP bool) *CompiledRoute
 		Principal:       principal,
 		Name:            r.Name,
 		Methods:         methods,
+		MethodsList:     methodsList,
 		SSL:             parsed.ssl,
 		Host:            parsed.host,
 		Port:            parsed.port,
 		BasePath:        parsed.basePath,
+		TargetRaw:       r.Target,
 		Secret:          secret,
+		InjectRaw:       inject,
 		InjectHeader:    injectHeader,
 		InjectPrefix:    injectPrefix,
 		InjectBasicUser: injectBasicUser,
+		ProjectSlug:     projectSlug,
+		Probe:           probe,
+		Token:           r.Token.Clone(),
 		Problem:         problem,
 		TargetProblem:   parsed.problem,
 	}
@@ -359,6 +385,32 @@ func (t *Table) HTTPSHosts() []string {
 				}
 			}
 		}
+	}
+	return out
+}
+
+// SecretRoutes returns all non-platform routes that declare a secret, grouped by secret name
+// with deterministic ordering (principal, route name).
+func (t *Table) SecretRoutes() map[string][]*CompiledRoute {
+	out := make(map[string][]*CompiledRoute)
+	if t == nil {
+		return out
+	}
+	for _, byName := range t.routes {
+		for _, r := range byName {
+			if r.IsPlatform() || r.Secret == "" {
+				continue
+			}
+			out[r.Secret] = append(out[r.Secret], r)
+		}
+	}
+	for _, list := range out {
+		sort.Slice(list, func(i, j int) bool {
+			if list[i].Principal != list[j].Principal {
+				return list[i].Principal < list[j].Principal
+			}
+			return list[i].Name < list[j].Name
+		})
 	}
 	return out
 }

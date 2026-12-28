@@ -41,6 +41,7 @@ import (
 	"qits.wohlben.eu/qits-egress-goservice/internal/identity"
 	"qits.wohlben.eu/qits-egress-goservice/internal/ingress"
 	"qits.wohlben.eu/qits-egress-goservice/internal/proxy"
+	"qits.wohlben.eu/qits-egress-goservice/internal/secrets"
 	"qits.wohlben.eu/qits-egress-goservice/internal/store"
 	"qits.wohlben.eu/qits-egress-goservice/internal/tlsleaf"
 	"qits.wohlben.eu/qits-egress-goservice/migrations"
@@ -321,6 +322,10 @@ type Options struct {
 	ClaudeDialer   proxy.ClaudeDialer
 	AgyDialer      proxy.ClaudeDialer
 	WorkloadTLS    proxy.WorkloadCertProvider
+	ProbeTransport http.RoundTripper
+	IssueDesk      secrets.IssueDesk
+	IssuesEnabled  bool
+	Domain         string
 	Now            func() time.Time
 }
 
@@ -334,6 +339,7 @@ type Env struct {
 	Grants      *grants.Index
 	ClaudeCreds *claude.Credentials
 	AgyCreds    *agy.Credentials
+	Secrets     *secrets.Manager
 	Leaves      *tlsleaf.Manager
 	Proxy       *proxy.EgressProxy
 	Handler     api.Handler
@@ -448,12 +454,30 @@ func Start(t testing.TB, opts Options) *Env {
 	})
 	forwards := proxy.NewForwardedCallers()
 	pt := proxy.NewPassthrough(true, []int{443}, []int{80}, "qits.example.test", opts.PassthroughNet)
+	secretStore := proxy.NewSecretStore(opts.Secrets)
+	domain := opts.Domain
+	if domain == "" {
+		domain = "example.test"
+	}
+	secretMgr := secrets.NewManager(secrets.ManagerOptions{
+		Repo:          repo,
+		Grants:        grantIdx,
+		Secrets:       secretStore,
+		Prober:        secrets.NewProber(opts.ProbeTransport),
+		Desk:          opts.IssueDesk,
+		Domain:        domain,
+		IssuesEnabled: opts.IssuesEnabled,
+		FlushInterval: 50 * time.Millisecond,
+		Now:           opts.Now,
+		Log:           log,
+	})
 
 	egressProxy := proxy.New(proxy.Options{
 		Grants:           grantIdx,
 		Identity:         callerID,
 		PlatformBearers:  platformBearers,
-		Secrets:          proxy.NewSecretStore(opts.Secrets),
+		Secrets:          secretStore,
+		SecretObserver:   secretMgr.Observer(),
 		Leaves:           leafMgr,
 		ClaudeHosts:      proxy.NewClaudeHosts([]string{"api.anthropic.com", "platform.claude.com", "claude.ai"}),
 		ClaudeCreds:      claudeCreds,
@@ -496,6 +520,7 @@ func Start(t testing.TB, opts Options) *Env {
 		Grants:      grantIdx,
 		ClaudeCreds: claudeCreds,
 		AgyCreds:    agyCreds,
+		Secrets:     secretMgr,
 		ForwardDoor: forwardDoor,
 		Validator:   validator,
 		Probes:      &probes,
@@ -520,6 +545,7 @@ func Start(t testing.TB, opts Options) *Env {
 		Grants:      grantIdx,
 		ClaudeCreds: claudeCreds,
 		AgyCreds:    agyCreds,
+		Secrets:     secretMgr,
 		Leaves:      leafMgr,
 		Proxy:       egressProxy,
 		Handler:     h,

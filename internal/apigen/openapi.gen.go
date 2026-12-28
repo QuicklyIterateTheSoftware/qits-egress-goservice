@@ -64,6 +64,95 @@ type CredentialHeld struct {
 	Held bool `json:"held"`
 }
 
+// EgressSecretDtoStatus is the document's schema.
+type EgressSecretDtoStatus struct{ isEgressSecretDtoStatus string }
+
+// The values of EgressSecretDtoStatus. There are no others: the zero EgressSecretDtoStatus is no value, and is not written.
+var (
+	EgressSecretDtoStatusOk       = EgressSecretDtoStatus{"OK"}
+	EgressSecretDtoStatusExpiring = EgressSecretDtoStatus{"EXPIRING"}
+	EgressSecretDtoStatusRefused  = EgressSecretDtoStatus{"REFUSED"}
+	EgressSecretDtoStatusMissing  = EgressSecretDtoStatus{"MISSING"}
+	EgressSecretDtoStatusUnknown  = EgressSecretDtoStatus{"UNKNOWN"}
+)
+
+// ParseEgressSecretDtoStatus is the EgressSecretDtoStatus that s names, or an *apicall.EnumError.
+func ParseEgressSecretDtoStatus(s string) (EgressSecretDtoStatus, error) {
+	switch s {
+	case "OK":
+		return EgressSecretDtoStatusOk, nil
+	case "EXPIRING":
+		return EgressSecretDtoStatusExpiring, nil
+	case "REFUSED":
+		return EgressSecretDtoStatusRefused, nil
+	case "MISSING":
+		return EgressSecretDtoStatusMissing, nil
+	case "UNKNOWN":
+		return EgressSecretDtoStatusUnknown, nil
+	}
+	return EgressSecretDtoStatus{}, &apicall.EnumError{Enum: "EgressSecretDtoStatus", Value: s}
+}
+
+// String is the value as the document writes it, "" for the zero EgressSecretDtoStatus.
+func (e EgressSecretDtoStatus) String() string { return e.isEgressSecretDtoStatus }
+
+// IsZero reports whether e is no value.
+func (e EgressSecretDtoStatus) IsZero() bool { return e == EgressSecretDtoStatus{} }
+
+// MarshalText refuses the zero EgressSecretDtoStatus.
+func (e EgressSecretDtoStatus) MarshalText() ([]byte, error) {
+	if e.IsZero() {
+		return nil, &apicall.EnumError{Enum: "EgressSecretDtoStatus"}
+	}
+	return []byte(e.isEgressSecretDtoStatus), nil
+}
+
+// UnmarshalText refuses a value the document lacks.
+func (e *EgressSecretDtoStatus) UnmarshalText(text []byte) (err error) {
+	*e, err = ParseEgressSecretDtoStatus(string(text))
+	return err
+}
+
+// EgressSecretDto: State and replacement metadata of one declared egress secret — never
+// carries a secret value or hash.
+type EgressSecretDto struct {
+	Name            string                 `json:"name"`
+	ShortName       string                 `json:"shortName"`
+	ProjectSlug     *string                `json:"projectSlug"`
+	SettingKey      string                 `json:"settingKey"`
+	Command         string                 `json:"command"`
+	Configured      bool                   `json:"configured"`
+	Status          EgressSecretDtoStatus  `json:"status"`
+	Consecutive401  int32                  `json:"consecutive401"`
+	First401At      *time.Time             `json:"first401At"`
+	Last401At       *time.Time             `json:"last401At"`
+	LastAcceptedAt  *time.Time             `json:"lastAcceptedAt"`
+	ExpiresAt       *time.Time             `json:"expiresAt"`
+	LastProbeAt     *time.Time             `json:"lastProbeAt"`
+	LastProbeStatus *int32                 `json:"lastProbeStatus"`
+	OpenIssue       *string                `json:"openIssue"`
+	Routes          []EgressSecretRouteDto `json:"routes"`
+	Provider        *string                `json:"provider"`
+	Description     *string                `json:"description"`
+	CreateTokenURL  *string                `json:"createTokenUrl"`
+	CreateTokenNote *string                `json:"createTokenNote"`
+	Permissions     []string               `json:"permissions"`
+}
+
+// EgressSecretList is the document's schema.
+type EgressSecretList struct {
+	Secrets []EgressSecretDto `json:"secrets"`
+}
+
+// EgressSecretRouteDto is the document's schema.
+type EgressSecretRouteDto struct {
+	Principal string   `json:"principal"`
+	Name      string   `json:"name"`
+	Target    string   `json:"target"`
+	Inject    string   `json:"inject"`
+	Methods   []string `json:"methods"`
+}
+
 // Error is the document's schema.
 type Error struct {
 	Error string `json:"error"`
@@ -95,15 +184,18 @@ type HeldRefused struct {
 
 // HeldRoute is the document's schema.
 type HeldRoute struct {
-	Principal       *string  `json:"principal"`
-	Application     *string  `json:"application"`
-	Environment     *string  `json:"environment"`
-	DeployedVersion *string  `json:"deployedVersion"`
-	Name            string   `json:"name"`
-	Target          string   `json:"target"`
-	Secret          *string  `json:"secret"`
-	Inject          *string  `json:"inject"`
-	Methods         []string `json:"methods"`
+	Principal       *string        `json:"principal"`
+	Application     *string        `json:"application"`
+	Environment     *string        `json:"environment"`
+	DeployedVersion *string        `json:"deployedVersion"`
+	Name            string         `json:"name"`
+	Target          string         `json:"target"`
+	Secret          *string        `json:"secret"`
+	Inject          *string        `json:"inject"`
+	Methods         []string       `json:"methods"`
+	ProjectSlug     *string        `json:"projectSlug"`
+	Probe           *string        `json:"probe"`
+	Token           *TokenMetadata `json:"token"`
 }
 
 // Instant is the document's schema.
@@ -133,15 +225,46 @@ type RefreshFailed struct {
 
 // Route is the document's schema.
 type Route struct {
-	Principal       *string  `json:"principal"`
-	Application     *string  `json:"application"`
-	Environment     *string  `json:"environment"`
-	DeployedVersion *string  `json:"deployedVersion"`
-	Name            string   `json:"name,omitempty"`
-	Target          string   `json:"target,omitempty"`
-	Secret          *string  `json:"secret"`
-	Inject          *string  `json:"inject"`
-	Methods         []string `json:"methods"`
+	Principal       *string        `json:"principal"`
+	Application     *string        `json:"application"`
+	Environment     *string        `json:"environment"`
+	DeployedVersion *string        `json:"deployedVersion"`
+	Name            string         `json:"name,omitempty"`
+	Target          string         `json:"target,omitempty"`
+	Secret          *string        `json:"secret"`
+	Inject          *string        `json:"inject"`
+	Methods         []string       `json:"methods"`
+	ProjectSlug     *string        `json:"projectSlug"`
+	Probe           *string        `json:"probe"`
+	Token           *TokenMetadata `json:"token"`
+}
+
+// TestEgressSecretRequest: Test either a candidate secret value before storing it or the
+// currently stored secret (mutually exclusive).
+type TestEgressSecretRequest struct {
+	Value  *string `json:"value"`
+	Stored *bool   `json:"stored"`
+}
+
+// TestEgressSecretResponse is the document's schema.
+type TestEgressSecretResponse struct {
+	Accepted  bool       `json:"accepted"`
+	Status    int32      `json:"status"`
+	Target    string     `json:"target"`
+	Detail    string     `json:"detail"`
+	ExpiresAt *time.Time `json:"expiresAt"`
+}
+
+// TokenMetadata is the document's schema.
+type TokenMetadata struct {
+	Provider    *string  `json:"provider"`
+	Owner       *string  `json:"owner"`
+	Name        *string  `json:"name"`
+	Description *string  `json:"description"`
+	ExpiresIn   *int32   `json:"expiresIn"`
+	Permissions []string `json:"permissions"`
+	URL         *string  `json:"url"`
+	Note        *string  `json:"note"`
 }
 
 // OpPutAgyCredential is the operation putAgyCredential.
@@ -467,6 +590,103 @@ func GetGrantTable404(body Error) GetGrantTableAnswer {
 // GetGrantTable401 answers 401. Not Authorized
 func GetGrantTable401() GetGrantTableAnswer { return GetGrantTableAnswer{apicall.Empty(401)} }
 
+// OpListEgressSecrets is the operation listEgressSecrets.
+var OpListEgressSecrets = apicall.Operation{ID: "listEgressSecrets", Pattern: "GET /egress/api/secrets"}
+
+// ListEgressSecretsCall is a call of listEgressSecrets.
+type ListEgressSecretsCall struct{ isListEgressSecretsCall apicall.Call }
+
+// Project is the query parameter project. Filter to secrets belonging to this project slug.
+func (c ListEgressSecretsCall) Project() string {
+	return c.isListEgressSecretsCall.Text("query", "project")
+}
+
+// HasProject reports whether the call has the parameter project, be it empty.
+func (c ListEgressSecretsCall) HasProject() bool {
+	return c.isListEgressSecretsCall.Given("query", "project")
+}
+
+// ListEgressSecretsAnswer is an answer of listEgressSecrets. Only the functions below make one.
+type ListEgressSecretsAnswer struct{ isListEgressSecretsAnswer apicall.Answer }
+
+// With is a with the header name set to value.
+func (a ListEgressSecretsAnswer) With(name, value string) ListEgressSecretsAnswer {
+	return ListEgressSecretsAnswer{a.isListEgressSecretsAnswer.With(name, value)}
+}
+
+// ListEgressSecrets200 answers 200. The declared secrets and their observed state
+func ListEgressSecrets200(body EgressSecretList) ListEgressSecretsAnswer {
+	return ListEgressSecretsAnswer{apicall.JSON(200, body)}
+}
+
+// ListEgressSecrets401 answers 401. Not Authorized
+func ListEgressSecrets401() ListEgressSecretsAnswer {
+	return ListEgressSecretsAnswer{apicall.Empty(401)}
+}
+
+// ListEgressSecrets403 answers 403. Not Allowed
+func ListEgressSecrets403() ListEgressSecretsAnswer {
+	return ListEgressSecretsAnswer{apicall.Empty(403)}
+}
+
+// OpTestEgressSecret is the operation testEgressSecret.
+var OpTestEgressSecret = apicall.Operation{ID: "testEgressSecret", Pattern: "POST /egress/api/secrets/{secret}/test"}
+
+// TestEgressSecretCall is a call of testEgressSecret.
+type TestEgressSecretCall struct{ isTestEgressSecretCall apicall.Call }
+
+// Secret is the path parameter secret.
+func (c TestEgressSecretCall) Secret() string { return c.isTestEgressSecretCall.Text("path", "secret") }
+
+// Body is the call's body, of at most limit bytes.
+func (c TestEgressSecretCall) Body(limit int64) (TestEgressSecretRequest, error) {
+	return apicall.Body[TestEgressSecretRequest](c.isTestEgressSecretCall, limit)
+}
+
+// ContentType is the header of that name.
+func (c TestEgressSecretCall) ContentType() string { return c.isTestEgressSecretCall.ContentType() }
+
+// TestEgressSecretAnswer is an answer of testEgressSecret. Only the functions below make one.
+type TestEgressSecretAnswer struct{ isTestEgressSecretAnswer apicall.Answer }
+
+// With is a with the header name set to value.
+func (a TestEgressSecretAnswer) With(name, value string) TestEgressSecretAnswer {
+	return TestEgressSecretAnswer{a.isTestEgressSecretAnswer.With(name, value)}
+}
+
+// TestEgressSecret200 answers 200. The upstream target answered the probe
+func TestEgressSecret200(body TestEgressSecretResponse) TestEgressSecretAnswer {
+	return TestEgressSecretAnswer{apicall.JSON(200, body)}
+}
+
+// TestEgressSecret400 answers 400. Provide either a non-empty value or stored=true, not both
+func TestEgressSecret400(body Error) TestEgressSecretAnswer {
+	return TestEgressSecretAnswer{apicall.JSON(400, body)}
+}
+
+// TestEgressSecret401 answers 401. Not Authorized
+func TestEgressSecret401() TestEgressSecretAnswer { return TestEgressSecretAnswer{apicall.Empty(401)} }
+
+// TestEgressSecret403 answers 403. Not Allowed
+func TestEgressSecret403(body Error) TestEgressSecretAnswer {
+	return TestEgressSecretAnswer{apicall.JSON(403, body)}
+}
+
+// TestEgressSecret404 answers 404. Secret not declared in the adopted grant table
+func TestEgressSecret404(body Error) TestEgressSecretAnswer {
+	return TestEgressSecretAnswer{apicall.JSON(404, body)}
+}
+
+// TestEgressSecret422 answers 422. stored=true was requested for an unconfigured secret
+func TestEgressSecret422(body Error) TestEgressSecretAnswer {
+	return TestEgressSecretAnswer{apicall.JSON(422, body)}
+}
+
+// TestEgressSecret502 answers 502. The upstream target could not be reached
+func TestEgressSecret502(body Error) TestEgressSecretAnswer {
+	return TestEgressSecretAnswer{apicall.JSON(502, body)}
+}
+
 // OpOpenForward is the operation openForward.
 var OpOpenForward = apicall.Operation{ID: "openForward", Pattern: "GET /egress/api/forward"}
 
@@ -536,6 +756,31 @@ func RegisterGrantTableResource(mux apicall.Mux, h GrantTableResourceEndpoints, 
 	mux.Handle(OpGetGrantTable.Pattern, gate(OpGetGrantTable, apicall.Handler(fail, func(ctx context.Context, c apicall.Call) (apicall.Answer, error) {
 		a, err := h.GetGrantTable(ctx, GetGrantTableCall{c})
 		return a.isGetGrantTableAnswer, err
+	}, options...)))
+}
+
+// EgressSecretsResourceEndpoints are the operations of the tag Egress Secrets Resource.
+type EgressSecretsResourceEndpoints interface {
+	// ListEgressSecrets answers GET /egress/api/secrets.
+	// List declared egress secrets, their health state, open issue, and replacement metadata —
+	// never a secret value
+	ListEgressSecrets(ctx context.Context, call ListEgressSecretsCall) (ListEgressSecretsAnswer, error)
+	// TestEgressSecret answers POST /egress/api/secrets/{secret}/test.
+	// Probe an adopted egress secret's target with a candidate value or the stored secret (admins
+	// and system only)
+	TestEgressSecret(ctx context.Context, call TestEgressSecretCall) (TestEgressSecretAnswer, error)
+}
+
+// RegisterEgressSecretsResource registers them on mux, each behind gate. fail is the body of a 500.
+// options, one at most, say how calls are read and answers written.
+func RegisterEgressSecretsResource(mux apicall.Mux, h EgressSecretsResourceEndpoints, gate apicall.Gate, fail apicall.Failure, options ...apicall.Options) {
+	mux.Handle(OpListEgressSecrets.Pattern, gate(OpListEgressSecrets, apicall.Handler(fail, func(ctx context.Context, c apicall.Call) (apicall.Answer, error) {
+		a, err := h.ListEgressSecrets(ctx, ListEgressSecretsCall{c})
+		return a.isListEgressSecretsAnswer, err
+	}, options...)))
+	mux.Handle(OpTestEgressSecret.Pattern, gate(OpTestEgressSecret, apicall.Handler(fail, func(ctx context.Context, c apicall.Call) (apicall.Answer, error) {
+		a, err := h.TestEgressSecret(ctx, TestEgressSecretCall{c})
+		return a.isTestEgressSecretAnswer, err
 	}, options...)))
 }
 

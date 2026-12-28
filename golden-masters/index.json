@@ -181,6 +181,51 @@
       ]
     },
     {
+      "name": "egress secrets are tracked",
+      "slug": "egress-secrets-are-tracked",
+      "params": {
+        "authorization": "Bearer contract-admin"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "listEgressSecrets",
+          "method": "GET",
+          "path": "/egress/api/secrets",
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "status": 200,
+          "file": "egress-secrets-are-tracked/listEgressSecrets.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "testEgressSecret",
+          "method": "POST",
+          "path": "/egress/api/secrets/HETZNER_DNS/test",
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "body": {
+            "stored": true
+          },
+          "status": 200,
+          "file": "egress-secrets-are-tracked/testEgressSecret.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
       "name": "no agy credential is held",
       "slug": "no-agy-credential-is-held",
       "params": {
@@ -302,6 +347,22 @@
           },
           "status": 404,
           "file": "no-grant-table-is-held/getGrantTable.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "listEgressSecrets",
+          "method": "GET",
+          "path": "/egress/api/secrets",
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "status": 200,
+          "file": "no-grant-table-is-held/listEgressSecrets.json",
           "frozen": {
             "ids": [],
             "instants": [],

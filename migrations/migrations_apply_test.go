@@ -30,6 +30,9 @@ func TestApplyMigratesTheSchemaOnce(t *testing.T) {
 		"egress_grant_table": "id,version,body,received_at,received_from",
 		"egress_claude_credential": "id,access_token,refresh_token,expires_at,refresh_expires_at,scopes," +
 			"subscription_type,rate_limit_tier,source,updated_at,last_refresh_at,last_refresh_error",
+		"egress_secret_state": "secret_name,value_sha256,configured,consecutive_401," +
+			"first_401_at,last_401_at,last_accepted_at,expires_at,last_probe_at,last_probe_status,updated_at",
+		"egress_secret_issue": "id,secret_name,project_slug,reason_kind,issue,opened_at,resolved_at,resolution",
 	} {
 		rows, err := pool.Query(ctx,
 			`select column_name from information_schema.columns

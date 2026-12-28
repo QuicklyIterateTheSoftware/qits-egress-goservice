@@ -87,6 +87,15 @@ func (q *Queries) AdoptClaudeCredential(ctx context.Context, arg AdoptClaudeCred
 	return result.RowsAffected(), nil
 }
 
+const advisoryXactLock = `-- name: AdvisoryXactLock :exec
+SELECT pg_advisory_xact_lock($1::bigint)
+`
+
+func (q *Queries) AdvisoryXactLock(ctx context.Context, lockKey int64) error {
+	_, err := q.db.Exec(ctx, advisoryXactLock, lockKey)
+	return err
+}
+
 const deleteAgyCredential = `-- name: DeleteAgyCredential :exec
 DELETE FROM egress_agy_credential
 WHERE id = $1
@@ -94,6 +103,24 @@ WHERE id = $1
 
 func (q *Queries) DeleteAgyCredential(ctx context.Context, id int16) error {
 	_, err := q.db.Exec(ctx, deleteAgyCredential, id)
+	return err
+}
+
+const deleteAllSecretIssues = `-- name: DeleteAllSecretIssues :exec
+DELETE FROM egress_secret_issue
+`
+
+func (q *Queries) DeleteAllSecretIssues(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, deleteAllSecretIssues)
+	return err
+}
+
+const deleteAllSecretStates = `-- name: DeleteAllSecretStates :exec
+DELETE FROM egress_secret_state
+`
+
+func (q *Queries) DeleteAllSecretStates(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, deleteAllSecretStates)
 	return err
 }
 
@@ -323,6 +350,324 @@ func (q *Queries) GetGrantTableVersion(ctx context.Context, id string) (int64, e
 	return version, err
 }
 
+const getOpenSecretIssue = `-- name: GetOpenSecretIssue :one
+SELECT id, secret_name, project_slug, reason_kind, issue, opened_at, resolved_at, resolution
+FROM egress_secret_issue
+WHERE secret_name = $1 AND resolved_at IS NULL
+`
+
+func (q *Queries) GetOpenSecretIssue(ctx context.Context, secretName string) (EgressSecretIssue, error) {
+	row := q.db.QueryRow(ctx, getOpenSecretIssue, secretName)
+	var i EgressSecretIssue
+	err := row.Scan(
+		&i.ID,
+		&i.SecretName,
+		&i.ProjectSlug,
+		&i.ReasonKind,
+		&i.Issue,
+		&i.OpenedAt,
+		&i.ResolvedAt,
+		&i.Resolution,
+	)
+	return i, err
+}
+
+const getSecretState = `-- name: GetSecretState :one
+SELECT secret_name, value_sha256, configured, consecutive_401,
+       first_401_at, last_401_at, last_accepted_at, expires_at,
+       last_probe_at, last_probe_status, updated_at
+FROM egress_secret_state
+WHERE secret_name = $1
+`
+
+func (q *Queries) GetSecretState(ctx context.Context, secretName string) (EgressSecretState, error) {
+	row := q.db.QueryRow(ctx, getSecretState, secretName)
+	var i EgressSecretState
+	err := row.Scan(
+		&i.SecretName,
+		&i.ValueSha256,
+		&i.Configured,
+		&i.Consecutive401,
+		&i.First401At,
+		&i.Last401At,
+		&i.LastAcceptedAt,
+		&i.ExpiresAt,
+		&i.LastProbeAt,
+		&i.LastProbeStatus,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const getSecretStateForUpdate = `-- name: GetSecretStateForUpdate :one
+SELECT secret_name, value_sha256, configured, consecutive_401,
+       first_401_at, last_401_at, last_accepted_at, expires_at,
+       last_probe_at, last_probe_status, updated_at
+FROM egress_secret_state
+WHERE secret_name = $1
+FOR UPDATE
+`
+
+func (q *Queries) GetSecretStateForUpdate(ctx context.Context, secretName string) (EgressSecretState, error) {
+	row := q.db.QueryRow(ctx, getSecretStateForUpdate, secretName)
+	var i EgressSecretState
+	err := row.Scan(
+		&i.SecretName,
+		&i.ValueSha256,
+		&i.Configured,
+		&i.Consecutive401,
+		&i.First401At,
+		&i.Last401At,
+		&i.LastAcceptedAt,
+		&i.ExpiresAt,
+		&i.LastProbeAt,
+		&i.LastProbeStatus,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const insertSecretIssue = `-- name: InsertSecretIssue :exec
+INSERT INTO egress_secret_issue (
+    id, secret_name, project_slug, reason_kind, issue, opened_at
+)
+VALUES ($1, $2, $3, $4, $5, $6)
+`
+
+type InsertSecretIssueParams struct {
+	ID          string
+	SecretName  string
+	ProjectSlug string
+	ReasonKind  string
+	Issue       string
+	OpenedAt    pgtype.Timestamptz
+}
+
+func (q *Queries) InsertSecretIssue(ctx context.Context, arg InsertSecretIssueParams) error {
+	_, err := q.db.Exec(ctx, insertSecretIssue,
+		arg.ID,
+		arg.SecretName,
+		arg.ProjectSlug,
+		arg.ReasonKind,
+		arg.Issue,
+		arg.OpenedAt,
+	)
+	return err
+}
+
+const insertSecretStateConfig = `-- name: InsertSecretStateConfig :exec
+INSERT INTO egress_secret_state (
+    secret_name, value_sha256, configured, consecutive_401, updated_at
+)
+VALUES ($1, $2, $3, 0, $4)
+`
+
+type InsertSecretStateConfigParams struct {
+	SecretName  string
+	ValueSha256 *string
+	Configured  bool
+	UpdatedAt   pgtype.Timestamptz
+}
+
+func (q *Queries) InsertSecretStateConfig(ctx context.Context, arg InsertSecretStateConfigParams) error {
+	_, err := q.db.Exec(ctx, insertSecretStateConfig,
+		arg.SecretName,
+		arg.ValueSha256,
+		arg.Configured,
+		arg.UpdatedAt,
+	)
+	return err
+}
+
+const listOpenSecretIssues = `-- name: ListOpenSecretIssues :many
+SELECT id, secret_name, project_slug, reason_kind, issue, opened_at, resolved_at, resolution
+FROM egress_secret_issue
+WHERE resolved_at IS NULL
+ORDER BY opened_at ASC
+`
+
+func (q *Queries) ListOpenSecretIssues(ctx context.Context) ([]EgressSecretIssue, error) {
+	rows, err := q.db.Query(ctx, listOpenSecretIssues)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []EgressSecretIssue
+	for rows.Next() {
+		var i EgressSecretIssue
+		if err := rows.Scan(
+			&i.ID,
+			&i.SecretName,
+			&i.ProjectSlug,
+			&i.ReasonKind,
+			&i.Issue,
+			&i.OpenedAt,
+			&i.ResolvedAt,
+			&i.Resolution,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSecretStates = `-- name: ListSecretStates :many
+SELECT secret_name, value_sha256, configured, consecutive_401,
+       first_401_at, last_401_at, last_accepted_at, expires_at,
+       last_probe_at, last_probe_status, updated_at
+FROM egress_secret_state
+ORDER BY secret_name ASC
+`
+
+func (q *Queries) ListSecretStates(ctx context.Context) ([]EgressSecretState, error) {
+	rows, err := q.db.Query(ctx, listSecretStates)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []EgressSecretState
+	for rows.Next() {
+		var i EgressSecretState
+		if err := rows.Scan(
+			&i.SecretName,
+			&i.ValueSha256,
+			&i.Configured,
+			&i.Consecutive401,
+			&i.First401At,
+			&i.Last401At,
+			&i.LastAcceptedAt,
+			&i.ExpiresAt,
+			&i.LastProbeAt,
+			&i.LastProbeStatus,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const recordSecret401 = `-- name: RecordSecret401 :exec
+INSERT INTO egress_secret_state (
+    secret_name, configured, consecutive_401, first_401_at, last_401_at, updated_at
+)
+VALUES ($1, TRUE, $2, $3, $4, $4)
+ON CONFLICT (secret_name) DO UPDATE SET
+    configured      = TRUE,
+    consecutive_401 = egress_secret_state.consecutive_401 + EXCLUDED.consecutive_401,
+    first_401_at    = COALESCE(egress_secret_state.first_401_at, EXCLUDED.first_401_at),
+    last_401_at     = GREATEST(COALESCE(egress_secret_state.last_401_at, EXCLUDED.last_401_at), EXCLUDED.last_401_at),
+    updated_at      = EXCLUDED.updated_at
+`
+
+type RecordSecret401Params struct {
+	SecretName     string
+	Consecutive401 int32
+	First401At     pgtype.Timestamptz
+	Last401At      pgtype.Timestamptz
+}
+
+func (q *Queries) RecordSecret401(ctx context.Context, arg RecordSecret401Params) error {
+	_, err := q.db.Exec(ctx, recordSecret401,
+		arg.SecretName,
+		arg.Consecutive401,
+		arg.First401At,
+		arg.Last401At,
+	)
+	return err
+}
+
+const recordSecretAccepted = `-- name: RecordSecretAccepted :exec
+INSERT INTO egress_secret_state (
+    secret_name, configured, consecutive_401, first_401_at,
+    last_accepted_at, expires_at, updated_at
+)
+VALUES ($1, TRUE, 0, NULL, $2, $3, $2)
+ON CONFLICT (secret_name) DO UPDATE SET
+    configured       = TRUE,
+    consecutive_401  = 0,
+    first_401_at     = NULL,
+    last_accepted_at = GREATEST(COALESCE(egress_secret_state.last_accepted_at, EXCLUDED.last_accepted_at), EXCLUDED.last_accepted_at),
+    expires_at       = COALESCE(EXCLUDED.expires_at, egress_secret_state.expires_at),
+    updated_at       = EXCLUDED.updated_at
+`
+
+type RecordSecretAcceptedParams struct {
+	SecretName     string
+	LastAcceptedAt pgtype.Timestamptz
+	ExpiresAt      pgtype.Timestamptz
+}
+
+func (q *Queries) RecordSecretAccepted(ctx context.Context, arg RecordSecretAcceptedParams) error {
+	_, err := q.db.Exec(ctx, recordSecretAccepted, arg.SecretName, arg.LastAcceptedAt, arg.ExpiresAt)
+	return err
+}
+
+const recordSecretProbeAccepted = `-- name: RecordSecretProbeAccepted :exec
+INSERT INTO egress_secret_state (
+    secret_name, configured, consecutive_401, first_401_at,
+    last_accepted_at, expires_at, last_probe_at, last_probe_status, updated_at
+)
+VALUES ($1, TRUE, 0, NULL, $2, $4, $2, $3, $2)
+ON CONFLICT (secret_name) DO UPDATE SET
+    configured        = TRUE,
+    consecutive_401   = 0,
+    first_401_at      = NULL,
+    last_accepted_at  = GREATEST(COALESCE(egress_secret_state.last_accepted_at, EXCLUDED.last_accepted_at), EXCLUDED.last_accepted_at),
+    expires_at        = COALESCE(EXCLUDED.expires_at, egress_secret_state.expires_at),
+    last_probe_at     = EXCLUDED.last_probe_at,
+    last_probe_status = EXCLUDED.last_probe_status,
+    updated_at        = EXCLUDED.updated_at
+`
+
+type RecordSecretProbeAcceptedParams struct {
+	SecretName      string
+	LastAcceptedAt  pgtype.Timestamptz
+	LastProbeStatus *int32
+	ExpiresAt       pgtype.Timestamptz
+}
+
+func (q *Queries) RecordSecretProbeAccepted(ctx context.Context, arg RecordSecretProbeAcceptedParams) error {
+	_, err := q.db.Exec(ctx, recordSecretProbeAccepted,
+		arg.SecretName,
+		arg.LastAcceptedAt,
+		arg.LastProbeStatus,
+		arg.ExpiresAt,
+	)
+	return err
+}
+
+const recordSecretProbeOther = `-- name: RecordSecretProbeOther :exec
+INSERT INTO egress_secret_state (
+    secret_name, configured, last_probe_at, last_probe_status, updated_at
+)
+VALUES ($1, TRUE, $2, $3, $2)
+ON CONFLICT (secret_name) DO UPDATE SET
+    configured        = TRUE,
+    last_probe_at     = EXCLUDED.last_probe_at,
+    last_probe_status = EXCLUDED.last_probe_status,
+    updated_at        = EXCLUDED.updated_at
+`
+
+type RecordSecretProbeOtherParams struct {
+	SecretName      string
+	LastProbeAt     pgtype.Timestamptz
+	LastProbeStatus *int32
+}
+
+func (q *Queries) RecordSecretProbeOther(ctx context.Context, arg RecordSecretProbeOtherParams) error {
+	_, err := q.db.Exec(ctx, recordSecretProbeOther, arg.SecretName, arg.LastProbeAt, arg.LastProbeStatus)
+	return err
+}
+
 const replaceAgyCredential = `-- name: ReplaceAgyCredential :exec
 INSERT INTO egress_agy_credential (
     id, access_token, refresh_token, expires_at,
@@ -411,6 +756,35 @@ func (q *Queries) ReplaceClaudeCredential(ctx context.Context, arg ReplaceClaude
 		arg.Source,
 	)
 	return err
+}
+
+const resolveSecretIssue = `-- name: ResolveSecretIssue :exec
+UPDATE egress_secret_issue
+SET resolved_at = $2,
+    resolution  = $3
+WHERE id = $1 AND resolved_at IS NULL
+`
+
+type ResolveSecretIssueParams struct {
+	ID         string
+	ResolvedAt pgtype.Timestamptz
+	Resolution *string
+}
+
+func (q *Queries) ResolveSecretIssue(ctx context.Context, arg ResolveSecretIssueParams) error {
+	_, err := q.db.Exec(ctx, resolveSecretIssue, arg.ID, arg.ResolvedAt, arg.Resolution)
+	return err
+}
+
+const tryAdvisoryXactLock = `-- name: TryAdvisoryXactLock :one
+SELECT pg_try_advisory_xact_lock($1::bigint)::boolean AS acquired
+`
+
+func (q *Queries) TryAdvisoryXactLock(ctx context.Context, lockKey int64) (bool, error) {
+	row := q.db.QueryRow(ctx, tryAdvisoryXactLock, lockKey)
+	var acquired bool
+	err := row.Scan(&acquired)
+	return acquired, err
 }
 
 const updateAgyCredentialRefreshError = `-- name: UpdateAgyCredentialRefreshError :exec
@@ -511,6 +885,52 @@ func (q *Queries) UpdateClaudeCredentialRotated(ctx context.Context, arg UpdateC
 	return err
 }
 
+const updateSecretStateConfigured = `-- name: UpdateSecretStateConfigured :exec
+UPDATE egress_secret_state
+SET configured = $2,
+    updated_at = $3
+WHERE secret_name = $1
+`
+
+type UpdateSecretStateConfiguredParams struct {
+	SecretName string
+	Configured bool
+	UpdatedAt  pgtype.Timestamptz
+}
+
+func (q *Queries) UpdateSecretStateConfigured(ctx context.Context, arg UpdateSecretStateConfiguredParams) error {
+	_, err := q.db.Exec(ctx, updateSecretStateConfigured, arg.SecretName, arg.Configured, arg.UpdatedAt)
+	return err
+}
+
+const updateSecretStateRotated = `-- name: UpdateSecretStateRotated :exec
+UPDATE egress_secret_state
+SET value_sha256    = $2,
+    configured      = $3,
+    consecutive_401 = 0,
+    first_401_at    = NULL,
+    expires_at      = NULL,
+    updated_at      = $4
+WHERE secret_name = $1
+`
+
+type UpdateSecretStateRotatedParams struct {
+	SecretName  string
+	ValueSha256 *string
+	Configured  bool
+	UpdatedAt   pgtype.Timestamptz
+}
+
+func (q *Queries) UpdateSecretStateRotated(ctx context.Context, arg UpdateSecretStateRotatedParams) error {
+	_, err := q.db.Exec(ctx, updateSecretStateRotated,
+		arg.SecretName,
+		arg.ValueSha256,
+		arg.Configured,
+		arg.UpdatedAt,
+	)
+	return err
+}
+
 const upsertGrantTableIfNewer = `-- name: UpsertGrantTableIfNewer :one
 INSERT INTO egress_grant_table (id, version, body, received_at, received_from)
 VALUES ($1, $2, $4::jsonb, now(), $3)
@@ -540,4 +960,55 @@ func (q *Queries) UpsertGrantTableIfNewer(ctx context.Context, arg UpsertGrantTa
 	var version int64
 	err := row.Scan(&version)
 	return version, err
+}
+
+const upsertSecretStateFull = `-- name: UpsertSecretStateFull :exec
+INSERT INTO egress_secret_state (
+    secret_name, value_sha256, configured, consecutive_401,
+    first_401_at, last_401_at, last_accepted_at, expires_at,
+    last_probe_at, last_probe_status, updated_at
+)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+ON CONFLICT (secret_name) DO UPDATE SET
+    value_sha256      = EXCLUDED.value_sha256,
+    configured        = EXCLUDED.configured,
+    consecutive_401   = EXCLUDED.consecutive_401,
+    first_401_at      = EXCLUDED.first_401_at,
+    last_401_at       = EXCLUDED.last_401_at,
+    last_accepted_at  = EXCLUDED.last_accepted_at,
+    expires_at        = EXCLUDED.expires_at,
+    last_probe_at     = EXCLUDED.last_probe_at,
+    last_probe_status = EXCLUDED.last_probe_status,
+    updated_at        = EXCLUDED.updated_at
+`
+
+type UpsertSecretStateFullParams struct {
+	SecretName      string
+	ValueSha256     *string
+	Configured      bool
+	Consecutive401  int32
+	First401At      pgtype.Timestamptz
+	Last401At       pgtype.Timestamptz
+	LastAcceptedAt  pgtype.Timestamptz
+	ExpiresAt       pgtype.Timestamptz
+	LastProbeAt     pgtype.Timestamptz
+	LastProbeStatus *int32
+	UpdatedAt       pgtype.Timestamptz
+}
+
+func (q *Queries) UpsertSecretStateFull(ctx context.Context, arg UpsertSecretStateFullParams) error {
+	_, err := q.db.Exec(ctx, upsertSecretStateFull,
+		arg.SecretName,
+		arg.ValueSha256,
+		arg.Configured,
+		arg.Consecutive401,
+		arg.First401At,
+		arg.Last401At,
+		arg.LastAcceptedAt,
+		arg.ExpiresAt,
+		arg.LastProbeAt,
+		arg.LastProbeStatus,
+		arg.UpdatedAt,
+	)
+	return err
 }

@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "commands": {
+    "egress secrets list": {
+      "args": [
+        {
+          "names": [
+            "--project"
+          ],
+          "type": "string"
+        }
+      ]
+    }
+  }
+}

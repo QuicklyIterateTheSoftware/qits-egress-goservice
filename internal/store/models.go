@@ -43,3 +43,28 @@ type EgressGrantTable struct {
 	ReceivedAt   pgtype.Timestamptz
 	ReceivedFrom string
 }
+
+type EgressSecretIssue struct {
+	ID          string
+	SecretName  string
+	ProjectSlug string
+	ReasonKind  string
+	Issue       string
+	OpenedAt    pgtype.Timestamptz
+	ResolvedAt  pgtype.Timestamptz
+	Resolution  *string
+}
+
+type EgressSecretState struct {
+	SecretName      string
+	ValueSha256     *string
+	Configured      bool
+	Consecutive401  int32
+	First401At      pgtype.Timestamptz
+	Last401At       pgtype.Timestamptz
+	LastAcceptedAt  pgtype.Timestamptz
+	ExpiresAt       pgtype.Timestamptz
+	LastProbeAt     pgtype.Timestamptz
+	LastProbeStatus *int32
+	UpdatedAt       pgtype.Timestamptz
+}

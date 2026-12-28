@@ -38,12 +38,19 @@ type WorkloadCertProvider interface {
 // ClaudeDialer overrides upstream dialing for Claude hosts in tests (nil in production).
 type ClaudeDialer func(ctx context.Context, host string, port int) (net.Conn, *tls.Config, bool)
 
+// SecretResponseObserver receives non-blocking observations of upstream responses
+// on secret-injected granted routes (qits-5777).
+type SecretResponseObserver interface {
+	ObserveSecretResponse(secretName, targetHost string, statusCode int, tokenExpirationHeader string)
+}
+
 // Options configures EgressProxy.
 type Options struct {
 	Grants          *grants.Index
 	Identity        *identity.CallerIdentity
 	PlatformBearers *identity.PlatformBearers
 	Secrets         *SecretStore
+	SecretObserver  SecretResponseObserver
 	Leaves          *tlsleaf.Manager
 	ClaudeHosts     *ClaudeHosts
 	ClaudeCreds     *claude.Credentials
@@ -901,7 +908,15 @@ func (p *EgressProxy) serveGrantedRoute(call *callContext, route *grants.Compile
 	if rawQuery != "" {
 		targetURL += "?" + rawQuery
 	}
-	p.roundTripAndWrite(call, targetURL, route.Authority(), outHeaders, call.r.Body, call.r.ContentLength, scrubber, dropCookies, nil, nil)
+	var onResp func(*http.Response)
+	if !route.IsPlatform() && route.Secret != "" && p.opts.SecretObserver != nil {
+		secName, host := route.Secret, route.Host
+		obs := p.opts.SecretObserver
+		onResp = func(resp *http.Response) {
+			obs.ObserveSecretResponse(secName, host, resp.StatusCode, resp.Header.Get("GitHub-Authentication-Token-Expiration"))
+		}
+	}
+	p.roundTripAndWrite(call, targetURL, route.Authority(), outHeaders, call.r.Body, call.r.ContentLength, scrubber, dropCookies, nil, nil, onResp)
 }
 
 func (p *EgressProxy) serveClaude(call *callContext, target *AbsoluteTarget) {
@@ -1039,7 +1054,7 @@ func (p *EgressProxy) serveClaude(call *callContext, target *AbsoluteTarget) {
 	if target.Query != "" {
 		targetURL += "?" + target.Query
 	}
-	p.roundTripAndWrite(call, targetURL, target.Host, outHeaders, body, cl, scrubber, dropCookies, customTransport, retry)
+	p.roundTripAndWrite(call, targetURL, target.Host, outHeaders, body, cl, scrubber, dropCookies, customTransport, retry, nil)
 }
 
 func (p *EgressProxy) serveAgy(call *callContext, target *AbsoluteTarget) {
@@ -1177,7 +1192,7 @@ func (p *EgressProxy) serveAgy(call *callContext, target *AbsoluteTarget) {
 	if target.Query != "" {
 		targetURL += "?" + target.Query
 	}
-	p.roundTripAndWrite(call, targetURL, target.Host, outHeaders, body, cl, scrubber, dropCookies, customTransport, retry)
+	p.roundTripAndWrite(call, targetURL, target.Host, outHeaders, body, cl, scrubber, dropCookies, customTransport, retry, nil)
 }
 
 func (p *EgressProxy) servePassthroughHTTP(call *callContext, target *AbsoluteTarget) {
@@ -1219,7 +1234,7 @@ func (p *EgressProxy) servePassthroughHTTP(call *callContext, target *AbsoluteTa
 	if target.Query != "" {
 		targetURL += "?" + target.Query
 	}
-	p.roundTripAndWrite(call, targetURL, hostHeader, outHeaders, call.r.Body, call.r.ContentLength, nil, false, directTransport, nil)
+	p.roundTripAndWrite(call, targetURL, hostHeader, outHeaders, call.r.Body, call.r.ContentLength, nil, false, directTransport, nil, nil)
 }
 
 func (p *EgressProxy) servePassthroughConnect(call *callContext, authority *ConnectAuthority) {
@@ -1302,6 +1317,7 @@ func (p *EgressProxy) roundTripAndWrite(
 	dropCookies bool,
 	customTransport *http.Transport,
 	retry *claudeRetry,
+	onResp func(*http.Response),
 ) {
 	defer retry.release()
 	var primary, fresh *http.Transport
@@ -1373,6 +1389,9 @@ func (p *EgressProxy) roundTripAndWrite(
 	}
 	defer resp.Body.Close()
 	call.audit.UpstreamAnswered()
+	if onResp != nil {
+		onResp(resp)
+	}
 
 	if scrubber != nil {
 		ce := strings.TrimSpace(resp.Header.Get("Content-Encoding"))

@@ -21,7 +21,9 @@ import (
 	"qits.wohlben.eu/qits-egress-goservice/internal/grants"
 	"qits.wohlben.eu/qits-egress-goservice/internal/identity"
 	"qits.wohlben.eu/qits-egress-goservice/internal/ingress"
+	"qits.wohlben.eu/qits-egress-goservice/internal/peers"
 	"qits.wohlben.eu/qits-egress-goservice/internal/proxy"
+	"qits.wohlben.eu/qits-egress-goservice/internal/secrets"
 	"qits.wohlben.eu/qits-egress-goservice/internal/store"
 	"qits.wohlben.eu/qits-egress-goservice/internal/tlsleaf"
 	"qits.wohlben.eu/qits-egress-goservice/migrations"
@@ -217,7 +219,31 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) (err error
 	})
 
 	forwards := proxy.NewForwardedCallers()
-	secrets := proxy.LoadSecretsFromEnv()
+	secretStore := proxy.LoadSecretsFromEnv()
+	projectsClient := &peers.ProjectsClient{
+		BaseURL: cfg.ProjectsURL,
+		Tokens:  tokens,
+	}
+	secretMgr := secrets.NewManager(secrets.ManagerOptions{
+		Repo:                   repo,
+		Grants:                 grantIdx,
+		Secrets:                secretStore,
+		Prober:                 secrets.NewProber(nil),
+		Desk:                   projectsClient,
+		Domain:                 cfg.Domain,
+		DefaultProject:         cfg.SecretIssuesProject,
+		IssuesEnabled:          cfg.SecretIssuesEnabled,
+		RefusedThreshold:       cfg.SecretRefusedThreshold,
+		ConfirmWindow:          cfg.SecretIssueConfirm,
+		ExpiryWarning:          cfg.SecretExpiryWarning,
+		SweepInterval:          cfg.SecretIssuesSweep,
+		OpenIssueProbeInterval: cfg.SecretOpenIssueProbe,
+		Log:                    log,
+	})
+	grantIdx.OnAdopted(func(tbl *grants.Table) {
+		go secretMgr.SyncTable(bgCtx, tbl)
+	})
+
 	passthrough := proxy.NewPassthrough(
 		cfg.PassthroughEnabled,
 		cfg.PassthroughConnectPorts,
@@ -230,7 +256,8 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) (err error
 		Grants:           grantIdx,
 		Identity:         callerID,
 		PlatformBearers:  platformBearers,
-		Secrets:          secrets,
+		Secrets:          secretStore,
+		SecretObserver:   secretMgr.Observer(),
 		Leaves:           leafMgr,
 		ClaudeHosts:      claudeHosts,
 		ClaudeCreds:      claudeCreds,
@@ -256,6 +283,7 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) (err error
 	go claudeCreds.Run(bgCtx)
 	go agyCreds.Run(bgCtx)
 	go leafMgr.Run(bgCtx)
+	go secretMgr.Run(bgCtx)
 
 	if cfg.TLSSelfCheckEnabled {
 		sc := tlsleaf.NewSelfCheck(tlsleaf.SelfCheckOptions{
@@ -313,6 +341,7 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) (err error
 		Grants:      grantIdx,
 		ClaudeCreds: claudeCreds,
 		AgyCreds:    agyCreds,
+		Secrets:     secretMgr,
 		ForwardDoor: forwardDoor,
 		Validator:   validator,
 		Probes:      &probes,

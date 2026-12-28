@@ -19,6 +19,7 @@ import (
 	"qits.wohlben.eu/qits-egress-goservice/internal/apigen"
 	"qits.wohlben.eu/qits-egress-goservice/internal/claude"
 	"qits.wohlben.eu/qits-egress-goservice/internal/grants"
+	"qits.wohlben.eu/qits-egress-goservice/internal/secrets"
 	"qits.wohlben.eu/qits-egress-goservice/internal/store"
 	"qits.wohlben.eu/qits-integrations-golib/apicall"
 	"qits.wohlben.eu/qits-integrations-golib/apidocs"
@@ -49,6 +50,7 @@ type Handler struct {
 	Grants      *grants.Index
 	ClaudeCreds *claude.Credentials
 	AgyCreds    *agy.Credentials
+	Secrets     *secrets.Manager
 	ForwardDoor http.Handler
 	Validator   *auth.Validator
 	Probes      *health.Registry
@@ -70,6 +72,7 @@ func (h Handler) Register(mux RouteMux) {
 	apigen.RegisterGrantTableResource(mux, h, h.gate, h.failed, wire)
 	apigen.RegisterClaudeCredentialResource(mux, h, h.gate, h.failed, wire)
 	apigen.RegisterAgyCredentialResource(mux, h, h.gate, h.failed, wire)
+	apigen.RegisterEgressSecretsResource(mux, h, h.gate, h.failed, wire)
 	apigen.RegisterForwardResource(mux, h, h.gate, h.failed, wire)
 	q := http.NewServeMux()
 	if h.Probes != nil {
@@ -94,6 +97,8 @@ var roles = map[apicall.Operation][]string{
 	apigen.OpGetClaudeCredential: {RoleAgent, RoleSystem, RoleAdmin, RoleTargetRunner},
 	apigen.OpPutAgyCredential:    {RoleTargetRunner},
 	apigen.OpGetAgyCredential:    {RoleAgent, RoleSystem, RoleAdmin, RoleTargetRunner},
+	apigen.OpListEgressSecrets:   {RoleSystem, RoleAdmin, RoleAdminAgent, RoleDeskAdmin, RoleAgent},
+	apigen.OpTestEgressSecret:    {RoleAdmin, RoleAdminAgent, RoleSystem},
 }
 
 func (h Handler) gate(op apicall.Operation, next http.Handler) http.Handler {
@@ -192,12 +197,72 @@ func (h Handler) PutGrantTable(ctx context.Context, call apigen.PutGrantTableCal
 func tableOf(sent apigen.GrantTable) grants.GrantTable {
 	table := grants.GrantTable{Version: sent.Version}
 	for _, r := range sent.Routes {
-		table.Routes = append(table.Routes, grants.Route(r))
+		table.Routes = append(table.Routes, routeFromAPI(r))
 	}
 	for _, r := range sent.Refused {
 		table.Refused = append(table.Refused, grants.Refused(r))
 	}
 	return table
+}
+
+func routeFromAPI(r apigen.Route) grants.Route {
+	var tm *grants.TokenMetadata
+	if r.Token != nil {
+		tm = &grants.TokenMetadata{
+			Provider:    r.Token.Provider,
+			Owner:       r.Token.Owner,
+			Name:        r.Token.Name,
+			Description: r.Token.Description,
+			ExpiresIn:   r.Token.ExpiresIn,
+			Permissions: append([]string(nil), r.Token.Permissions...),
+			URL:         r.Token.URL,
+			Note:        r.Token.Note,
+		}
+	}
+	return grants.Route{
+		Principal:       r.Principal,
+		Application:     r.Application,
+		Environment:     r.Environment,
+		DeployedVersion: r.DeployedVersion,
+		Name:            r.Name,
+		Target:          r.Target,
+		Secret:          r.Secret,
+		Inject:          r.Inject,
+		Methods:         r.Methods,
+		ProjectSlug:     r.ProjectSlug,
+		Probe:           r.Probe,
+		Token:           tm,
+	}
+}
+
+func heldRouteFromGrants(r grants.Route) apigen.HeldRoute {
+	var tm *apigen.TokenMetadata
+	if r.Token != nil {
+		tm = &apigen.TokenMetadata{
+			Provider:    r.Token.Provider,
+			Owner:       r.Token.Owner,
+			Name:        r.Token.Name,
+			Description: r.Token.Description,
+			ExpiresIn:   r.Token.ExpiresIn,
+			Permissions: append([]string(nil), r.Token.Permissions...),
+			URL:         r.Token.URL,
+			Note:        r.Token.Note,
+		}
+	}
+	return apigen.HeldRoute{
+		Principal:       r.Principal,
+		Application:     r.Application,
+		Environment:     r.Environment,
+		DeployedVersion: r.DeployedVersion,
+		Name:            r.Name,
+		Target:          r.Target,
+		Secret:          r.Secret,
+		Inject:          r.Inject,
+		Methods:         r.Methods,
+		ProjectSlug:     r.ProjectSlug,
+		Probe:           r.Probe,
+		Token:           tm,
+	}
 }
 
 // GetGrantTable answers the grant table held.
@@ -228,7 +293,7 @@ func (h Handler) GetGrantTable(ctx context.Context, _ apigen.GetGrantTableCall) 
 		Routes: make([]apigen.HeldRoute, len(table.Routes)), Refused: make([]apigen.HeldRefused, len(table.Refused)),
 	}
 	for i, r := range table.Routes {
-		out.Routes[i] = apigen.HeldRoute(r)
+		out.Routes[i] = heldRouteFromGrants(r)
 	}
 	for i, r := range table.Refused {
 		out.Refused[i] = apigen.HeldRefused(r)
@@ -551,6 +616,116 @@ func (h Handler) GetAgyCredential(ctx context.Context, _ apigen.GetAgyCredential
 		UpdatedAt:        &upd,
 		LastRefreshAt:    held.LastRefreshAt,
 		LastRefreshError: held.LastRefreshError,
+	}), nil
+}
+
+// ListEgressSecrets returns declared egress secrets and their health/issue metadata — never a secret value or hash.
+func (h Handler) ListEgressSecrets(ctx context.Context, call apigen.ListEgressSecretsCall) (none apigen.ListEgressSecretsAnswer, _ error) {
+	if h.Secrets == nil {
+		return apigen.ListEgressSecrets200(apigen.EgressSecretList{Secrets: []apigen.EgressSecretDto{}}), nil
+	}
+	views, err := h.Secrets.List(ctx, call.Project())
+	if err != nil {
+		return none, &failure{"failed to list egress secrets", "could not list egress secrets", err}
+	}
+	out := make([]apigen.EgressSecretDto, len(views))
+	for i, v := range views {
+		st, err := apigen.ParseEgressSecretDtoStatus(v.Status)
+		if err != nil {
+			st = apigen.EgressSecretDtoStatusUnknown
+		}
+		routes := make([]apigen.EgressSecretRouteDto, len(v.Routes))
+		for j, r := range v.Routes {
+			methods := r.Methods
+			if methods == nil {
+				methods = []string{}
+			}
+			routes[j] = apigen.EgressSecretRouteDto{
+				Principal: r.Principal,
+				Name:      r.Name,
+				Target:    r.Target,
+				Inject:    r.Inject,
+				Methods:   methods,
+			}
+		}
+		perms := v.Permissions
+		if perms == nil {
+			perms = []string{}
+		}
+		out[i] = apigen.EgressSecretDto{
+			Name:            v.Name,
+			ShortName:       v.ShortName,
+			ProjectSlug:     v.ProjectSlug,
+			SettingKey:      v.SettingKey,
+			Command:         v.Command,
+			Configured:      v.Configured,
+			Status:          st,
+			Consecutive401:  v.Consecutive401,
+			First401At:      v.First401At,
+			Last401At:       v.Last401At,
+			LastAcceptedAt:  v.LastAcceptedAt,
+			ExpiresAt:       v.ExpiresAt,
+			LastProbeAt:     v.LastProbeAt,
+			LastProbeStatus: v.LastProbeStatus,
+			OpenIssue:       v.OpenIssue,
+			Routes:          routes,
+			Provider:        v.Provider,
+			Description:     v.Description,
+			CreateTokenURL:  v.CreateTokenURL,
+			CreateTokenNote: v.CreateTokenNote,
+			Permissions:     perms,
+		}
+	}
+	return apigen.ListEgressSecrets200(apigen.EgressSecretList{Secrets: out}), nil
+}
+
+// TestEgressSecret probes the adopted target of {secret} with either a candidate value or the stored secret.
+// Strictly restricted to qits:admin, qits:admin-agent, and qits:system.
+func (h Handler) TestEgressSecret(ctx context.Context, call apigen.TestEgressSecretCall) (none apigen.TestEgressSecretAnswer, _ error) {
+	if c := auth.ClaimsFrom(ctx); c != nil {
+		if !c.HasRole(RoleAdmin) && !c.HasRole(RoleAdminAgent) && !c.HasRole(RoleSystem) {
+			return apigen.TestEgressSecret403(apigen.Error{Error: "only admins and platform services may test egress secrets"}), nil
+		}
+	}
+	secretName := strings.TrimSpace(call.Secret())
+	if secretName == "" {
+		return apigen.TestEgressSecret400(apigen.Error{Error: "secret name is required"}), nil
+	}
+	req, err := call.Body(64 << 10)
+	if err != nil {
+		return apigen.TestEgressSecret400(apigen.Error{Error: "invalid request body"}), nil
+	}
+	hasValue := req.Value != nil && strings.TrimSpace(*req.Value) != ""
+	useStored := req.Stored != nil && *req.Stored
+	if hasValue == useStored {
+		return apigen.TestEgressSecret400(apigen.Error{Error: "provide either a non-empty value or stored: true, not both"}), nil
+	}
+	if h.Secrets == nil {
+		return apigen.TestEgressSecret404(apigen.Error{Error: "secret not found in adopted grant table"}), nil
+	}
+
+	var res secrets.ProbeResult
+	if useStored {
+		res, err = h.Secrets.TestStored(ctx, secretName)
+	} else {
+		res, err = h.Secrets.TestCandidate(ctx, secretName, *req.Value)
+	}
+	if err != nil {
+		switch {
+		case errors.Is(err, secrets.ErrNoProbeRoute):
+			return apigen.TestEgressSecret404(apigen.Error{Error: "secret not found in adopted grant table"}), nil
+		case errors.Is(err, secrets.ErrSecretUnconfigured):
+			return apigen.TestEgressSecret422(apigen.Error{Error: "secret is not configured"}), nil
+		default:
+			return apigen.TestEgressSecret502(apigen.Error{Error: err.Error()}), nil
+		}
+	}
+	return apigen.TestEgressSecret200(apigen.TestEgressSecretResponse{
+		Accepted:  res.Accepted,
+		Status:    int32(res.Status),
+		Target:    res.Target,
+		Detail:    res.Detail,
+		ExpiresAt: res.ExpiresAt,
 	}), nil
 }
 
