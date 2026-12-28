@@ -131,5 +131,5 @@ qits.wohlben.eu/qits-certificates-golden-masters v0.20261225.61051 h1:lG8V3lSWyi
 qits.wohlben.eu/qits-certificates-golden-masters v0.20261225.61051/go.mod h1:V/Z7eXkfc4sVznSSRCocEla7gf+FGaWOh5FYpZ4brI8=
 qits.wohlben.eu/qits-idp-golden-masters v0.20261228.53330 h1:egxdESC+5tgE9Vsr8NkdCe3ZTQbFD38Ex/ZlrMGxQCo=
 qits.wohlben.eu/qits-idp-golden-masters v0.20261228.53330/go.mod h1:qcA0QBc/06Jogi7nphbvbiFzSCgJVPaRVzpjBmrzKB8=
-qits.wohlben.eu/qits-integrations-golib v0.20261228.114008 h1:HRN/LKX3nUagVNh55mvzod1Mzv4s6mIqXzqpj7mC9XY=
-qits.wohlben.eu/qits-integrations-golib v0.20261228.114008/go.mod h1:CiStfu4z1L5qd0bX8GjnmAMLw02/eXVjGk9Mw6HN9X4=
+qits.wohlben.eu/qits-integrations-golib v0.20261228.123716 h1:9s2/8oa3RqrqX2aZoLzgL6MFZO4pr8HEw/p4gF0k5vQ=
+qits.wohlben.eu/qits-integrations-golib v0.20261228.123716/go.mod h1:CiStfu4z1L5qd0bX8GjnmAMLw02/eXVjGk9Mw6HN9X4=
