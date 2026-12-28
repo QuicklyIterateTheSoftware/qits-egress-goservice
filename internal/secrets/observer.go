@@ -55,13 +55,14 @@ type pendingBatch struct {
 
 // FlushedEvent summarizes what the observer just persisted for one secret.
 type FlushedEvent struct {
-	SecretName string
-	TargetHost string
-	StatusCode int
-	Accepted   bool
-	Count401   int32
-	ExpiresAt  *time.Time
-	At         time.Time
+	SecretName      string
+	TargetHost      string
+	StatusCode      int
+	Accepted        bool
+	Count401        int32
+	ExpiresAt       *time.Time
+	OpenIssueReason string
+	At              time.Time
 }
 
 // Observer aggregates secret-injected proxy responses without blocking callers and
@@ -231,13 +232,20 @@ func (o *Observer) Flush(ctx context.Context) error {
 
 	var firstErr error
 	for name, b := range batch {
+		effectiveExpiresAt := b.expiresAt
+		openIssueReason := ""
 		if b.sawAccepted {
-			if err := o.repo.RecordSecretAccepted(ctx, name, b.lastAcceptedAt, b.expiresAt); err != nil {
+			accRes, err := o.repo.RecordSecretAccepted(ctx, name, b.lastAcceptedAt, b.expiresAt)
+			if err != nil {
 				if firstErr == nil {
 					firstErr = err
 				}
 				continue
 			}
+			if accRes.ExpiresAt != nil {
+				effectiveExpiresAt = accRes.ExpiresAt
+			}
+			openIssueReason = accRes.OpenIssueReason
 		}
 		if b.trailing401 > 0 {
 			if err := o.repo.RecordSecret401(ctx, name, b.trailing401, b.first401At, b.last401At); err != nil {
@@ -253,13 +261,14 @@ func (o *Observer) Flush(ctx context.Context) error {
 				at = b.last401At
 			}
 			o.onFlushed(FlushedEvent{
-				SecretName: name,
-				TargetHost: b.lastAcceptedHost,
-				StatusCode: b.lastAcceptedCode,
-				Accepted:   b.sawAccepted && b.trailing401 == 0,
-				Count401:   b.trailing401,
-				ExpiresAt:  b.expiresAt,
-				At:         at,
+				SecretName:      name,
+				TargetHost:      b.lastAcceptedHost,
+				StatusCode:      b.lastAcceptedCode,
+				Accepted:        b.sawAccepted && b.trailing401 == 0,
+				Count401:        b.trailing401,
+				ExpiresAt:       effectiveExpiresAt,
+				OpenIssueReason: openIssueReason,
+				At:              at,
 			})
 		}
 	}

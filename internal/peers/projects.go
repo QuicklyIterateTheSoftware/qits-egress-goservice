@@ -18,12 +18,54 @@ type TokenSource interface {
 	Token(ctx context.Context) (string, error)
 }
 
-// ProjectsClient files, comments on, and resolves work ISSUEs in qits-projects-goservice.
+// ProjectsClient files, lists, comments on, and resolves work ISSUEs in qits-projects-goservice.
 type ProjectsClient struct {
 	// BaseURL is the projects service prefix, e.g. "https://projects.qits.example.test/projects".
 	BaseURL string
 	Tokens  TokenSource
 	Client  *http.Client
+}
+
+// OpenIssue is a summary of an open ISSUE returned by GET /projects/api/work?archetype=ISSUE&status=OPEN.
+type OpenIssue struct {
+	QualifiedID string `json:"qualifiedId"`
+	ProjectSlug string `json:"projectSlug"`
+	Title       string `json:"title"`
+}
+
+// ListOpenIssues returns all currently OPEN ISSUE work items across projects so callers can
+// deduplicate by exact title before filing a new issue.
+func (p *ProjectsClient) ListOpenIssues(ctx context.Context) ([]OpenIssue, error) {
+	base := strings.TrimRight(strings.TrimSpace(p.BaseURL), "/")
+	if base == "" {
+		return nil, fmt.Errorf("no address is configured for qits-projects")
+	}
+	target := base + "/api/work?archetype=ISSUE&status=OPEN"
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	if err != nil {
+		return nil, err
+	}
+	if err := p.authorize(ctx, req); err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "application/json")
+
+	resp, err := p.httpClient().Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("could not GET %s: %w", target, err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("qits-projects answered %d to GET /api/work: %s", resp.StatusCode, trimDetail(body))
+	}
+	var out struct {
+		Entities []OpenIssue `json:"entities"`
+	}
+	if err := json.Unmarshal(body, &out); err != nil {
+		return nil, fmt.Errorf("qits-projects answered GET /api/work with invalid JSON: %w", err)
+	}
+	return out.Entities, nil
 }
 
 // CreateIssue files a new ISSUE work item and returns its qualifiedId.

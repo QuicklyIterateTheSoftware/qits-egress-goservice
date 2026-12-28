@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"qits.wohlben.eu/qits-egress-goservice/internal/grants"
+	"qits.wohlben.eu/qits-egress-goservice/internal/peers"
 	"qits.wohlben.eu/qits-egress-goservice/internal/store"
 	"qits.wohlben.eu/qits-egress-goservice/internal/testkit"
 )
@@ -22,6 +23,9 @@ type apiFakeDesk struct {
 	resolved []string
 }
 
+func (d *apiFakeDesk) ListOpenIssues(context.Context) ([]peers.OpenIssue, error) {
+	return nil, nil
+}
 func (d *apiFakeDesk) CreateIssue(context.Context, string, string, string) (string, error) {
 	return "qits-1", nil
 }

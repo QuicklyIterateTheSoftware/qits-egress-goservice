@@ -302,7 +302,7 @@ func Load() (Config, error) {
 		AgyTimeout:       dur("QITS_EGRESS_AGY_TIMEOUT", 30*time.Second),
 
 		ProjectsURL:            strings.TrimRight(getEnv("QITS_EGRESS_PROJECTS_URL", "https://projects.qits."+domain+"/projects"), "/"),
-		SecretIssuesEnabled:    boolEnv("QITS_EGRESS_SECRET_ISSUES_ENABLED", true),
+		SecretIssuesEnabled:    boolEnv("QITS_EGRESS_SECRET_ISSUES_ENABLED", false),
 		SecretIssuesProject:    getEnv("QITS_EGRESS_SECRET_ISSUES_PROJECT", "qits"),
 		SecretRefusedThreshold: intEnv("QITS_EGRESS_SECRET_REFUSED_THRESHOLD", 3),
 		SecretIssueConfirm:     dur("QITS_EGRESS_SECRET_ISSUE_CONFIRM", 5*time.Minute),

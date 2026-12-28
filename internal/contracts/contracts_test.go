@@ -215,9 +215,30 @@ func ownPacts(t *testing.T) []contracts.ConsumerPact {
 		},
 	)
 
-	// 5. Service-owned Projects pact (POST /projects/api/work, /comments, /status for secret issues)
+	// 5. Service-owned Projects pact (GET/POST /projects/api/work, /comments, /status for secret issues)
 	projectsMasters := contracts.MustReadGoldenMasters(t, projectsgoldenmasters.FS, "qits-projects-goservice")
 	projectsOwnPact := projectsMasters.Pact(t, decl.Repository, nil,
+		contracts.GoldenRow{
+			Trigger:     contracts.OnSchedule("the egress secret issue sweep"),
+			State:       "two projects with open issues",
+			OperationID: "listWork",
+			Client:      "internal/peers.ProjectsClient.ListOpenIssues",
+			Consumes:    []string{"entities[].qualifiedId", "entities[].projectSlug", "entities[].title"},
+			Call: func(ctx context.Context, base string, op contracts.Operation) error {
+				c := &peers.ProjectsClient{
+					BaseURL: base + "/projects",
+					Client:  http.DefaultClient,
+				}
+				issues, err := c.ListOpenIssues(ctx)
+				if err != nil {
+					return err
+				}
+				if len(issues) == 0 || issues[0].QualifiedID == "" || issues[0].ProjectSlug == "" || issues[0].Title == "" {
+					return fmt.Errorf("expected open issues with qualifiedId, projectSlug, title; got %+v", issues)
+				}
+				return nil
+			},
+		},
 		contracts.GoldenRow{
 			Trigger:     contracts.OnSchedule("the egress secret issue sweep"),
 			State:       "a released request whose deploy is held for a ticket",

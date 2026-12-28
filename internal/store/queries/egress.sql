@@ -195,12 +195,14 @@ VALUES ($1, $2, $3, 0, $4);
 
 -- name: UpdateSecretStateRotated :exec
 UPDATE egress_secret_state
-SET value_sha256    = $2,
-    configured      = $3,
-    consecutive_401 = 0,
-    first_401_at    = NULL,
-    expires_at      = NULL,
-    updated_at      = $4
+SET value_sha256      = $2,
+    configured        = $3,
+    consecutive_401   = 0,
+    first_401_at      = NULL,
+    expires_at        = NULL,
+    last_probe_at     = NULL,
+    last_probe_status = NULL,
+    updated_at        = $4
 WHERE secret_name = $1;
 
 -- name: UpdateSecretStateConfigured :exec
@@ -209,19 +211,30 @@ SET configured = $2,
     updated_at = $3
 WHERE secret_name = $1;
 
--- name: RecordSecretAccepted :exec
-INSERT INTO egress_secret_state (
-    secret_name, configured, consecutive_401, first_401_at,
-    last_accepted_at, expires_at, updated_at
+-- name: RecordSecretAccepted :one
+WITH upserted AS (
+    INSERT INTO egress_secret_state (
+        secret_name, configured, consecutive_401, first_401_at,
+        last_accepted_at, expires_at, updated_at
+    )
+    VALUES ($1, TRUE, 0, NULL, $2, sqlc.narg(expires_at), $2)
+    ON CONFLICT (secret_name) DO UPDATE SET
+        configured       = TRUE,
+        consecutive_401  = 0,
+        first_401_at     = NULL,
+        last_accepted_at = GREATEST(COALESCE(egress_secret_state.last_accepted_at, EXCLUDED.last_accepted_at), EXCLUDED.last_accepted_at),
+        expires_at       = COALESCE(EXCLUDED.expires_at, egress_secret_state.expires_at),
+        updated_at       = EXCLUDED.updated_at
+    RETURNING secret_name, expires_at
 )
-VALUES ($1, TRUE, 0, NULL, $2, sqlc.narg(expires_at), $2)
-ON CONFLICT (secret_name) DO UPDATE SET
-    configured       = TRUE,
-    consecutive_401  = 0,
-    first_401_at     = NULL,
-    last_accepted_at = GREATEST(COALESCE(egress_secret_state.last_accepted_at, EXCLUDED.last_accepted_at), EXCLUDED.last_accepted_at),
-    expires_at       = COALESCE(EXCLUDED.expires_at, egress_secret_state.expires_at),
-    updated_at       = EXCLUDED.updated_at;
+SELECT
+    u.expires_at,
+    COALESCE((SELECT i.reason_kind
+     FROM egress_secret_issue i
+     WHERE i.secret_name = u.secret_name
+       AND i.resolved_at IS NULL
+     LIMIT 1), '')::text AS open_issue_reason
+FROM upserted u;
 
 -- name: RecordSecret401 :exec
 INSERT INTO egress_secret_state (

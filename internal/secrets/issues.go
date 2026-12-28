@@ -4,13 +4,16 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"net/http"
 	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"qits.wohlben.eu/qits-egress-goservice/internal/grants"
+	"qits.wohlben.eu/qits-egress-goservice/internal/peers"
 	"qits.wohlben.eu/qits-egress-goservice/internal/store"
 )
 
@@ -22,13 +25,12 @@ const (
 
 	// MaxIssueDescriptionRunes is the hard rune limit enforced by qits-projects for ISSUE descriptions.
 	MaxIssueDescriptionRunes = 280
-
-	// secretIssuesLockKey is a fixed PostgreSQL advisory lock key coordinating the 2 egress replicas.
-	secretIssuesLockKey int64 = 0x5149545345475345 // "QITSEGSE"
 )
 
-// IssueDesk is the minimal interface over peers.ProjectsClient for filing, commenting on, and resolving issues.
+// IssueDesk is the minimal interface over peers.ProjectsClient for listing, filing, commenting on,
+// and resolving issues.
 type IssueDesk interface {
+	ListOpenIssues(ctx context.Context) ([]peers.OpenIssue, error)
 	CreateIssue(ctx context.Context, project, title, description string) (string, error)
 	Comment(ctx context.Context, qualifiedID, text string) (bool, error)
 	Resolve(ctx context.Context, qualifiedID, reason string) (bool, error)
@@ -209,22 +211,56 @@ func newIssueRowID() string {
 	return hex.EncodeToString(b)
 }
 
-// Sweep acquires a PostgreSQL transaction-scoped advisory lock so the 2 replicas never
-// double-file, then reconciles open issues (auto-resolve on acceptance / route removal /
-// periodic open-issue probe) and files at most one open issue per refused or expiring secret.
+// Sweep reconciles open issues (auto-resolve on acceptance / route removal / periodic
+// open-issue probe) and files at most one open issue per refused or expiring secret.
+// Each secret runs in its own per-secret advisory-locked transaction so replicas never race
+// on the same secret, an error on one secret never aborts another's transaction, and each
+// egress_secret_issue row is committed BEFORE its prefilled-link comment is posted.
 func (m *Manager) Sweep(ctx context.Context) error {
 	if !m.opts.IssuesEnabled || m.opts.Desk == nil || m.opts.Repo == nil {
 		return nil
 	}
+	m.sweepCount.Add(1)
 
-	// First check if any open issues need a periodic verification probe OUTSIDE the advisory
-	// lock transaction, so slow external probes never block the DB lock; then reconcile under lock.
+	// Run any due periodic verification probes OUTSIDE any DB lock transaction so slow
+	// external probes never hold a lock; then reconcile each secret independently under lock.
 	m.runDueOpenIssueProbes(ctx)
 
-	_, err := m.opts.Repo.WithSecretIssuesLock(ctx, true, func(ctx context.Context, txRepo *store.Repository) error {
-		return m.reconcileIssuesLocked(ctx, txRepo)
-	})
-	return err
+	var table *grants.Table
+	if m.opts.Grants != nil {
+		table = m.opts.Grants.Current()
+	}
+	secretRoutes := map[string][]*grants.CompiledRoute{}
+	if table != nil {
+		secretRoutes = table.SecretRoutes()
+	}
+
+	openIssues, err := m.opts.Repo.ListOpenSecretIssues(ctx)
+	if err != nil {
+		return err
+	}
+	openSet := make(map[string]bool, len(openIssues))
+	namesSet := make(map[string]struct{}, len(openIssues)+len(secretRoutes))
+	for _, iss := range openIssues {
+		openSet[iss.SecretName] = true
+		namesSet[iss.SecretName] = struct{}{}
+	}
+	for name := range secretRoutes {
+		namesSet[name] = struct{}{}
+	}
+	names := make([]string, 0, len(namesSet))
+	for name := range namesSet {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+
+	var errs []error
+	for _, name := range names {
+		if err := m.reconcileSecret(ctx, name, table, secretRoutes[name], true, openSet[name]); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }
 
 func (m *Manager) runDueOpenIssueProbes(ctx context.Context) {
@@ -279,99 +315,107 @@ func (m *Manager) runDueOpenIssueProbes(ctx context.Context) {
 	}
 }
 
-func (m *Manager) reconcileIssuesLocked(ctx context.Context, txRepo *store.Repository) error {
-	now := m.now()
-	states, err := txRepo.ListSecretStates(ctx)
-	if err != nil {
-		return err
-	}
-	stateByName := make(map[string]store.SecretState, len(states))
-	for _, s := range states {
-		stateByName[s.SecretName] = s
-	}
+type pendingIssueComment struct {
+	issue       string
+	projectSlug string
+	reasonKind  string
+	body        string
+	adopted     bool
+}
 
-	openIssues, err := txRepo.ListOpenSecretIssues(ctx)
-	if err != nil {
-		return err
-	}
-	openByName := make(map[string]store.SecretIssue, len(openIssues))
-	for _, iss := range openIssues {
-		openByName[iss.SecretName] = iss
-	}
-
-	var table *grants.Table
-	if m.opts.Grants != nil {
-		table = m.opts.Grants.Current()
-	}
-	secretRoutes := map[string][]*grants.CompiledRoute{}
-	if table != nil {
-		secretRoutes = table.SecretRoutes()
-	}
-
-	// 1. Auto-resolve open issues whose secret is accepted again or removed from the grant table.
-	for _, iss := range openIssues {
-		routes := secretRoutes[iss.SecretName]
-		if table != nil && len(routes) == 0 {
-			reason := fmt.Sprintf("No route in the adopted grant table references %s anymore (checked at %s).",
-				iss.SecretName, now.UTC().Format(time.RFC3339))
-			if err := m.resolveIssueLocked(ctx, txRepo, iss, reason, now); err != nil {
-				m.log.Warn("failed resolving removed-route secret issue", "secret", iss.SecretName, "issue", iss.Issue, "error", err)
-				continue
-			}
-			delete(openByName, iss.SecretName)
+func findOpenIssueByTitle(issues []peers.OpenIssue, project, title string) (string, bool) {
+	for _, iss := range issues {
+		if iss.Title != title {
 			continue
 		}
-
-		st, hasState := stateByName[iss.SecretName]
-		if !hasState {
+		if iss.ProjectSlug != "" && project != "" && !strings.EqualFold(iss.ProjectSlug, project) {
 			continue
 		}
-		// Resolve when secret has been accepted since issue opened (or consecutive_401 cleared with a recent acceptance)
-		// AND token is not within the expiry warning window.
-		if m.canAutoResolve(iss, st, now) {
-			host, status, at := m.lastAcceptedMeta(iss.SecretName, routes, st)
-			reason := FormatAcceptedResolution(host, status, at)
-			if err := m.resolveIssueLocked(ctx, txRepo, iss, reason, now); err != nil {
-				m.log.Warn("failed auto-resolving secret issue", "secret", iss.SecretName, "issue", iss.Issue, "error", err)
-				continue
+		if qid := strings.TrimSpace(iss.QualifiedID); qid != "" {
+			return qid, true
+		}
+	}
+	return "", false
+}
+
+// reconcileSecret reconciles one secret in dedicated per-secret transactions guarded by a
+// per-secret PostgreSQL advisory lock:
+//  1. When checkResolve is true, resolves an open issue whose condition cleared (including
+//     REFUSED -> EXPIRING transitions when accepted again with an expiring token) and commits.
+//  2. If no open issue remains and the secret meets REFUSED or EXPIRING, checks qits-projects
+//     for an existing open issue with the same title before calling CreateIssue, commits the
+//     egress_secret_issue row, and ONLY AFTER COMMIT posts the prefilled-link comment.
+func (m *Manager) reconcileSecret(
+	ctx context.Context,
+	name string,
+	table *grants.Table,
+	routes []*grants.CompiledRoute,
+	tryOnly bool,
+	checkResolve bool,
+) error {
+	if checkResolve {
+		acquired, err := m.opts.Repo.WithSecretIssueLock(ctx, name, tryOnly, func(ctx context.Context, txRepo *store.Repository) error {
+			now := m.now()
+			iss, err := txRepo.GetOpenSecretIssue(ctx, name)
+			if err != nil || iss == nil {
+				return err
 			}
-			delete(openByName, iss.SecretName)
+			if table != nil && len(routes) == 0 {
+				reason := fmt.Sprintf("No route in the adopted grant table references %s anymore (checked at %s).",
+					iss.SecretName, now.UTC().Format(time.RFC3339))
+				return m.resolveIssueLocked(ctx, txRepo, *iss, reason, now)
+			}
+			st, err := txRepo.GetSecretState(ctx, name)
+			if err != nil || st == nil {
+				return err
+			}
+			if m.canAutoResolve(*iss, *st, now) {
+				host, status, at := m.lastAcceptedMeta(iss.SecretName, routes, *st)
+				reason := FormatAcceptedResolution(host, status, at)
+				return m.resolveIssueLocked(ctx, txRepo, *iss, reason, now)
+			}
+			return nil
+		})
+		if err != nil {
+			m.log.Warn("failed resolving egress secret issue", "secret", name, "error", err)
+			return err
+		}
+		if !acquired {
+			return nil
 		}
 	}
 
-	if table == nil {
+	if table == nil || len(routes) == 0 {
 		return nil
 	}
 
-	// 2. Open at most one issue per secret meeting REFUSED or EXPIRING conditions.
-	names := make([]string, 0, len(secretRoutes))
-	for name := range secretRoutes {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-
-	for _, name := range names {
-		if _, alreadyOpen := openByName[name]; alreadyOpen {
-			continue
+	var postComment *pendingIssueComment
+	_, err := m.opts.Repo.WithSecretIssueLock(ctx, name, tryOnly, func(ctx context.Context, txRepo *store.Repository) error {
+		now := m.now()
+		iss, err := txRepo.GetOpenSecretIssue(ctx, name)
+		if err != nil {
+			return err
 		}
-		st, ok := stateByName[name]
-		if !ok {
-			continue
+		if iss != nil {
+			return nil
 		}
-		if !m.isConfigured(name, &st) {
-			continue
+		st, err := txRepo.GetSecretState(ctx, name)
+		if err != nil || st == nil {
+			return err
+		}
+		if !m.isConfigured(name, st) {
+			return nil
 		}
 		reasonKind := ""
 		switch {
-		case m.isRefused(st, now):
+		case m.isRefused(*st, now):
 			reasonKind = ReasonRefused
-		case m.isExpiring(st, now):
+		case m.isExpiring(*st, now):
 			reasonKind = ReasonExpiring
 		default:
-			continue
+			return nil
 		}
 
-		routes := secretRoutes[name]
 		id := ResolveIdentity(name, routes)
 		info := MergeTokenMetadata(id, routes)
 		pageURL := SecretsPageURL(m.opts.Domain, name)
@@ -384,10 +428,18 @@ func (m *Manager) reconcileIssuesLocked(ctx context.Context, txRepo *store.Repos
 		title := FormatIssueTitle(name, reasonKind, st.ExpiresAt, now)
 		desc := FormatIssueDescription(id, reasonKind, impact, pageURL, st.ExpiresAt, now)
 
-		qid, err := m.opts.Desk.CreateIssue(ctx, targetProject, title, desc)
+		// Before calling CreateIssue, check qits-projects for an existing open issue with the
+		// exact same title so a prior lost commit is adopted instead of filing a duplicate.
+		existingIssues, err := m.opts.Desk.ListOpenIssues(ctx)
 		if err != nil {
-			m.log.Warn("failed filing egress secret issue", "secret", name, "project", targetProject, "reason", reasonKind, "error", err)
-			continue
+			return fmt.Errorf("list open issues before filing %s: %w", name, err)
+		}
+		qid, adopted := findOpenIssueByTitle(existingIssues, targetProject, title)
+		if !adopted {
+			qid, err = m.opts.Desk.CreateIssue(ctx, targetProject, title, desc)
+			if err != nil {
+				return fmt.Errorf("create issue for %s: %w", name, err)
+			}
 		}
 
 		row := store.SecretIssue{
@@ -399,17 +451,35 @@ func (m *Manager) reconcileIssuesLocked(ctx context.Context, txRepo *store.Repos
 			OpenedAt:    now,
 		}
 		if err := txRepo.InsertSecretIssue(ctx, row); err != nil {
-			m.log.Warn("failed persisting filed egress secret issue", "secret", name, "issue", qid, "error", err)
-			continue
+			return fmt.Errorf("persist issue %s for %s: %w", qid, name, err)
 		}
-		openByName[name] = row
 
-		if comment := FormatIssueComment(info, id.Command, pageURL); comment != "" {
-			if _, err := m.opts.Desk.Comment(ctx, qid, comment); err != nil {
-				m.log.Warn("failed posting token creation comment on secret issue", "secret", name, "issue", qid, "error", err)
+		postComment = &pendingIssueComment{
+			issue:       qid,
+			projectSlug: targetProject,
+			reasonKind:  reasonKind,
+			body:        FormatIssueComment(info, id.Command, pageURL),
+			adopted:     adopted,
+		}
+		return nil
+	})
+	if err != nil {
+		m.log.Warn("failed filing egress secret issue", "secret", name, "error", err)
+		return err
+	}
+
+	// Row is durably committed; now post the prefilled-link comment.
+	if postComment != nil {
+		if postComment.body != "" {
+			if _, err := m.opts.Desk.Comment(ctx, postComment.issue, postComment.body); err != nil {
+				m.log.Warn("failed posting token creation comment on secret issue", "secret", name, "issue", postComment.issue, "error", err)
 			}
 		}
-		m.log.Info("filed egress secret issue", "secret", name, "project", targetProject, "reason", reasonKind, "issue", qid)
+		if postComment.adopted {
+			m.log.Info("adopted existing open egress secret issue", "secret", name, "project", postComment.projectSlug, "reason", postComment.reasonKind, "issue", postComment.issue)
+		} else {
+			m.log.Info("filed egress secret issue", "secret", name, "project", postComment.projectSlug, "reason", postComment.reasonKind, "issue", postComment.issue)
+		}
 	}
 	return nil
 }
@@ -426,17 +496,28 @@ func (m *Manager) resolveIssueLocked(ctx context.Context, txRepo *store.Reposito
 	return nil
 }
 
+func (m *Manager) isAcceptedSince(st store.SecretState, since time.Time) bool {
+	if st.LastAcceptedAt == nil || st.Consecutive401 > 0 {
+		return false
+	}
+	if st.LastAcceptedAt.Before(since) {
+		return false
+	}
+	if st.LastProbeStatus != nil && *st.LastProbeStatus == http.StatusUnauthorized &&
+		st.LastProbeAt != nil && st.LastProbeAt.After(*st.LastAcceptedAt) {
+		return false
+	}
+	return true
+}
+
 func (m *Manager) canAutoResolve(iss store.SecretIssue, st store.SecretState, now time.Time) bool {
-	if st.LastAcceptedAt == nil {
+	if !m.isAcceptedSince(st, iss.OpenedAt) {
 		return false
 	}
-	if st.Consecutive401 > 0 {
-		return false
-	}
-	if !st.LastAcceptedAt.After(iss.OpenedAt) && !st.LastAcceptedAt.Equal(iss.OpenedAt) {
-		return false
-	}
-	if m.isExpiring(st, now) {
+	// An EXPIRING issue stays open while the token is still within the warning window.
+	// A REFUSED issue resolves on acceptance even if the token is expiring (and reconcileSecret
+	// then immediately files an EXPIRING issue so status and issue stay consistent).
+	if iss.ReasonKind == ReasonExpiring && m.isExpiring(st, now) {
 		return false
 	}
 	return true
@@ -456,31 +537,22 @@ func (m *Manager) isExpiring(st store.SecretState, now time.Time) bool {
 	return st.ExpiresAt != nil && st.ExpiresAt.Sub(now) <= m.opts.ExpiryWarning
 }
 
-// TryResolveImmediate resolves an open issue for secretName immediately (e.g. after a stored probe succeeds).
+// TryResolveImmediate reconciles an open issue for secretName immediately (e.g. after a stored
+// probe succeeds), resolving a REFUSED issue (and opening EXPIRING if expiring within warning window).
 func (m *Manager) TryResolveImmediate(ctx context.Context, secretName, targetHost string, status int, at time.Time, expiresAt *time.Time) {
 	if !m.opts.IssuesEnabled || m.opts.Desk == nil || m.opts.Repo == nil {
 		return
 	}
-	if expiresAt != nil && expiresAt.Sub(at) <= m.opts.ExpiryWarning {
-		return
-	}
 	m.rememberAccepted(secretName, targetHost, status, at)
-	_, err := m.opts.Repo.WithSecretIssuesLock(ctx, false, func(ctx context.Context, txRepo *store.Repository) error {
-		iss, err := txRepo.GetOpenSecretIssue(ctx, secretName)
-		if err != nil || iss == nil {
-			return err
+	var table *grants.Table
+	var routes []*grants.CompiledRoute
+	if m.opts.Grants != nil {
+		table = m.opts.Grants.Current()
+		if table != nil {
+			routes = table.SecretRoutes()[secretName]
 		}
-		st, err := txRepo.GetSecretState(ctx, secretName)
-		if err != nil {
-			return err
-		}
-		if st != nil && m.isExpiring(*st, at) {
-			return nil
-		}
-		reason := FormatAcceptedResolution(targetHost, status, at)
-		return m.resolveIssueLocked(ctx, txRepo, *iss, reason, at)
-	})
-	if err != nil {
+	}
+	if err := m.reconcileSecret(ctx, secretName, table, routes, false, true); err != nil {
 		m.log.Warn("immediate auto-resolve failed; background sweep will retry", "secret", secretName, "error", err)
 	}
 }

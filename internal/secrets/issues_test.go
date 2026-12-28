@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"qits.wohlben.eu/qits-egress-goservice/internal/grants"
+	"qits.wohlben.eu/qits-egress-goservice/internal/peers"
 	"qits.wohlben.eu/qits-egress-goservice/internal/proxy"
 	"qits.wohlben.eu/qits-egress-goservice/internal/secrets"
 	"qits.wohlben.eu/qits-egress-goservice/internal/store"
@@ -37,10 +38,21 @@ type recordedResolve struct {
 type fakeDesk struct {
 	mu       sync.Mutex
 	seq      int
+	open     map[string]peers.OpenIssue
 	created  []recordedIssue
 	comments []recordedComment
 	resolved []recordedResolve
 	delay    time.Duration
+}
+
+func (f *fakeDesk) ListOpenIssues(_ context.Context) ([]peers.OpenIssue, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]peers.OpenIssue, 0, len(f.open))
+	for _, iss := range f.open {
+		out = append(out, iss)
+	}
+	return out, nil
 }
 
 func (f *fakeDesk) CreateIssue(_ context.Context, project, title, description string) (string, error) {
@@ -51,6 +63,14 @@ func (f *fakeDesk) CreateIssue(_ context.Context, project, title, description st
 	defer f.mu.Unlock()
 	f.seq++
 	qid := fmt.Sprintf("%s-%d", project, f.seq)
+	if f.open == nil {
+		f.open = make(map[string]peers.OpenIssue)
+	}
+	f.open[qid] = peers.OpenIssue{
+		QualifiedID: qid,
+		ProjectSlug: project,
+		Title:       title,
+	}
 	f.created = append(f.created, recordedIssue{project: project, title: title, description: description, qualifiedID: qid})
 	return qid, nil
 }
@@ -65,6 +85,7 @@ func (f *fakeDesk) Comment(_ context.Context, qualifiedID, text string) (bool, e
 func (f *fakeDesk) Resolve(_ context.Context, qualifiedID, reason string) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	delete(f.open, qualifiedID)
 	f.resolved = append(f.resolved, recordedResolve{qualifiedID: qualifiedID, reason: reason})
 	return true, nil
 }
@@ -392,5 +413,487 @@ func TestTwoReplicasAdvisoryLockSingleOpenIssue(t *testing.T) {
 	})
 	if err == nil {
 		t.Fatal("expected partial unique index to reject second open issue for same secret")
+	}
+}
+
+func TestLostCommitAdoptsOpenIssueWithoutDuplicateAndIsolatesSecrets(t *testing.T) {
+	pool := testkit.Database(t)
+	repo := store.NewRepository(pool)
+	ctx := context.Background()
+
+	clock := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	grantIdx := grants.NewIndex(grants.Options{Repo: repo, PlatformOrigin: "https://{label}.qits.example.test"})
+	secA := "HETZNER_DNS"
+	secB := "PROJECT_QITS_GITHUB_BACKUP"
+	grantIdx.Adopt(grants.GrantTable{
+		Version: 1,
+		Routes: []grants.Route{
+			{
+				Principal: strPtr("application:qits-dns-service"),
+				Name:      "hetzner",
+				Target:    "https://api.hetzner.cloud",
+				Secret:    &secA,
+				Inject:    strPtr("bearer"),
+				Methods:   []string{"GET"},
+			},
+			{
+				Principal:   strPtr("application:qits-githost-goservice"),
+				Name:        "backup",
+				Target:      "https://api.github.com/repos/QuicklyIterateTheSoftware",
+				Secret:      &secB,
+				Inject:      strPtr("bearer"),
+				Methods:     []string{"GET"},
+				ProjectSlug: strPtr("qits"),
+				Token: &grants.TokenMetadata{
+					Provider:    strPtr("github"),
+					Owner:       strPtr("QuicklyIterateTheSoftware"),
+					Permissions: []string{"contents:write"},
+				},
+			},
+		},
+	})
+	ss := proxy.NewSecretStore(map[string]string{secA: "hz-val", secB: "gh-val"})
+	desk := &fakeDesk{}
+	mgr := secrets.NewManager(secrets.ManagerOptions{
+		Repo:          repo,
+		Grants:        grantIdx,
+		Secrets:       ss,
+		Prober:        secrets.NewProber(nil),
+		Desk:          desk,
+		Domain:        "example.test",
+		IssuesEnabled: true,
+		Now:           func() time.Time { return clock },
+	})
+	mgr.SyncTable(ctx, grantIdx.Current())
+
+	// Trigger REFUSED on both secrets.
+	if err := repo.RecordSecret401(ctx, secA, 3, clock.Add(-time.Minute), clock); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.RecordSecret401(ctx, secB, 3, clock.Add(-time.Minute), clock); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate a lost commit ONLY for secA using a DEFERRABLE INITIALLY DEFERRED constraint trigger:
+	// InsertSecretIssue succeeds inside the tx, then COMMIT fails and rolls back secA's row.
+	// secB runs in its own independent transaction and must STILL succeed in the same Sweep!
+	_, err := pool.Exec(ctx, `
+		CREATE OR REPLACE FUNCTION fail_sec_a_commit() RETURNS trigger AS $$
+		BEGIN
+			IF NEW.secret_name = 'HETZNER_DNS' THEN
+				RAISE EXCEPTION 'simulated lost commit for HETZNER_DNS';
+			END IF;
+			RETURN NULL;
+		END;
+		$$ LANGUAGE plpgsql;
+		CREATE CONSTRAINT TRIGGER trg_fail_sec_a_commit
+		AFTER INSERT ON egress_secret_issue
+		DEFERRABLE INITIALLY DEFERRED
+		FOR EACH ROW EXECUTE FUNCTION fail_sec_a_commit();
+	`)
+	if err != nil {
+		t.Fatalf("failed installing deferred trigger: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), `DROP TRIGGER IF EXISTS trg_fail_sec_a_commit ON egress_secret_issue; DROP FUNCTION IF EXISTS fail_sec_a_commit();`)
+	})
+
+	// Sweep 1: secA creates qits-1 in qits-projects, COMMIT fails (so no DB row and NO comment!),
+	// while secB commits qits-2 and posts its comment in its own isolated transaction.
+	if err := mgr.Sweep(ctx); err == nil {
+		t.Fatal("expected Sweep 1 to report lost-commit error for HETZNER_DNS")
+	}
+
+	var secACreated, secBCreated int
+	var secAQID, secBQID string
+	for _, c := range desk.created {
+		if strings.Contains(c.title, secA) {
+			secACreated++
+			secAQID = c.qualifiedID
+		}
+		if strings.Contains(c.title, secB) {
+			secBCreated++
+			secBQID = c.qualifiedID
+		}
+	}
+	if secACreated != 1 || secBCreated != 1 {
+		t.Fatalf("expected 1 CreateIssue each after Sweep 1, got secA=%d secB=%d (%+v)", secACreated, secBCreated, desk.created)
+	}
+	if rowA, err := repo.GetOpenSecretIssue(ctx, secA); err != nil || rowA != nil {
+		t.Fatalf("expected no persisted row for secA after lost commit, got row=%+v err=%v", rowA, err)
+	}
+	if rowB, err := repo.GetOpenSecretIssue(ctx, secB); err != nil || rowB == nil || rowB.Issue != secBQID {
+		t.Fatalf("expected secB to commit in its own isolated tx, got row=%+v err=%v", rowB, err)
+	}
+	// Comment MUST NOT have been posted for secA because its commit failed; secB's comment WAS posted.
+	for _, cm := range desk.comments {
+		if cm.qualifiedID == secAQID {
+			t.Fatalf("comment must not be posted before egress_secret_issue commit succeeds: %+v", desk.comments)
+		}
+	}
+	if len(desk.comments) != 1 || desk.comments[0].qualifiedID != secBQID {
+		t.Fatalf("expected 1 comment for secB only after Sweep 1, got %+v", desk.comments)
+	}
+
+	// Remove the simulated commit failure and run Sweep 2:
+	// Sweep 2 must find secA's open issue by title in qits-projects, adopt secAQID without calling
+	// CreateIssue a second time, commit the DB row, and post secA's prefilled-link comment.
+	if _, err := pool.Exec(ctx, `DROP TRIGGER trg_fail_sec_a_commit ON egress_secret_issue; DROP FUNCTION fail_sec_a_commit();`); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.Sweep(ctx); err != nil {
+		t.Fatalf("Sweep 2 failed: %v", err)
+	}
+
+	if len(desk.created) != 2 {
+		t.Fatalf("CreateIssue must NOT be called a second time after lost commit; total created=%d (%+v)", len(desk.created), desk.created)
+	}
+	rowA, err := repo.GetOpenSecretIssue(ctx, secA)
+	if err != nil || rowA == nil || rowA.Issue != secAQID {
+		t.Fatalf("expected Sweep 2 to adopt %s into DB, got row=%+v err=%v", secAQID, rowA, err)
+	}
+	if len(desk.comments) != 2 || desk.comments[1].qualifiedID != secAQID {
+		t.Fatalf("expected secA comment posted after adoption commit, got %+v", desk.comments)
+	}
+
+	// Sweep 3 is a complete no-op.
+	if err := mgr.Sweep(ctx); err != nil {
+		t.Fatalf("Sweep 3 failed: %v", err)
+	}
+	if len(desk.created) != 2 || len(desk.comments) != 2 {
+		t.Fatalf("Sweep 3 should be idempotent, created=%d comments=%d", len(desk.created), len(desk.comments))
+	}
+}
+
+func TestRotationClearsStale401ProbeStatus(t *testing.T) {
+	pool := testkit.Database(t)
+	repo := store.NewRepository(pool)
+	ctx := context.Background()
+
+	clock := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	grantIdx := grants.NewIndex(grants.Options{Repo: repo, PlatformOrigin: "https://{label}.qits.example.test"})
+	sec := "HETZNER_DNS"
+	grantIdx.Adopt(grants.GrantTable{
+		Version: 1,
+		Routes: []grants.Route{{
+			Principal: strPtr("application:qits-dns-service"),
+			Name:      "hetzner",
+			Target:    "https://api.hetzner.cloud",
+			Secret:    &sec,
+			Inject:    strPtr("bearer"),
+			Methods:   []string{"GET"},
+		}},
+	})
+
+	mgr := secrets.NewManager(secrets.ManagerOptions{
+		Repo:    repo,
+		Grants:  grantIdx,
+		Secrets: proxy.NewSecretStore(map[string]string{sec: "old-secret-value"}),
+		Prober:  secrets.NewProber(nil),
+		Now:     func() time.Time { return clock },
+	})
+	mgr.SyncTable(ctx, grantIdx.Current())
+
+	// Record a failing 401 probe -> status must be REFUSED.
+	if err := repo.RecordSecretProbe(ctx, sec, clock, http.StatusUnauthorized, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	list, err := mgr.List(ctx, "")
+	if err != nil || len(list) != 1 || list[0].Status != secrets.StatusRefused || list[0].LastProbeStatus == nil || *list[0].LastProbeStatus != 401 {
+		t.Fatalf("expected REFUSED with lastProbeStatus=401 before rotation, got %+v err=%v", list, err)
+	}
+
+	// Rotate the secret (no open issue, so no immediate probe runs): stale 401 probe status must be cleared!
+	clock = clock.Add(time.Minute)
+	mgr.SetSecrets(proxy.NewSecretStore(map[string]string{sec: "rotated-new-secret-value"}))
+	mgr.SyncTable(ctx, grantIdx.Current())
+
+	list, err = mgr.List(ctx, "")
+	if err != nil || len(list) != 1 {
+		t.Fatalf("List after rotation failed: %+v err=%v", list, err)
+	}
+	if list[0].Status == secrets.StatusRefused {
+		t.Fatalf("rotated secret must NOT stay REFUSED due to stale 401 probe status: %+v", list[0])
+	}
+	if list[0].LastProbeStatus != nil || list[0].LastProbeAt != nil {
+		t.Fatalf("expected rotation to clear last_probe_status and last_probe_at, got status=%v at=%v", list[0].LastProbeStatus, list[0].LastProbeAt)
+	}
+}
+
+func TestHealthyFlushesDoNotWakeSweep(t *testing.T) {
+	pool := testkit.Database(t)
+	repo := store.NewRepository(pool)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var clockMu sync.Mutex
+	clock := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	nowFn := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return clock
+	}
+
+	grantIdx := grants.NewIndex(grants.Options{Repo: repo, PlatformOrigin: "https://{label}.qits.example.test"})
+	sec := "PROJECT_QITS_GITHUB_BACKUP"
+	grantIdx.Adopt(grants.GrantTable{
+		Version: 1,
+		Routes: []grants.Route{{
+			Principal:   strPtr("application:qits-githost-goservice"),
+			Name:        "backup",
+			Target:      "https://api.github.com/repos/QuicklyIterateTheSoftware",
+			Secret:      &sec,
+			Inject:      strPtr("bearer"),
+			Methods:     []string{"GET"},
+			ProjectSlug: strPtr("qits"),
+		}},
+	})
+	desk := &fakeDesk{}
+	mgr := secrets.NewManager(secrets.ManagerOptions{
+		Repo:          repo,
+		Grants:        grantIdx,
+		Secrets:       proxy.NewSecretStore(map[string]string{sec: "gh-val"}),
+		Prober:        secrets.NewProber(nil),
+		Desk:          desk,
+		Domain:        "example.test",
+		IssuesEnabled: true,
+		SweepInterval: time.Hour,             // periodic timer won't fire during test
+		FlushInterval: 15 * time.Millisecond, // let Observer.Run flush naturally
+		ExpiryWarning: 168 * time.Hour,
+		Now:           nowFn,
+	})
+
+	runDone := make(chan struct{})
+	go func() {
+		defer close(runDone)
+		mgr.Run(ctx)
+	}()
+	defer func() {
+		cancel()
+		<-runDone
+	}()
+
+	waitFor := func(cond func() bool, msg string) {
+		t.Helper()
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			if cond() {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatal(msg)
+	}
+
+	// Wait for startup SyncTable + initial sweep to settle.
+	waitFor(func() bool { return mgr.SweepCount() >= 1 }, "expected initial startup sweep")
+	time.Sleep(80 * time.Millisecond)
+	baseline := mgr.SweepCount()
+
+	// Multiple healthy 200 flushes (distant expiry > 7d, no open issue) MUST NOT wake sweep.
+	distantExp := clock.Add(90 * 24 * time.Hour).UTC().Format("2006-01-02 15:04:05 UTC")
+	var lastHealthyAt time.Time
+	for i := 0; i < 5; i++ {
+		clockMu.Lock()
+		clock = clock.Add(time.Second)
+		lastHealthyAt = clock
+		clockMu.Unlock()
+		mgr.Observer().ObserveSecretResponse(sec, "api.github.com", 200, distantExp)
+		target := lastHealthyAt
+		waitFor(func() bool {
+			st, err := repo.GetSecretState(ctx, sec)
+			return err == nil && st != nil && st.LastAcceptedAt != nil && !st.LastAcceptedAt.Before(target)
+		}, "expected healthy 200 to flush to DB")
+	}
+	time.Sleep(100 * time.Millisecond)
+	if got := mgr.SweepCount(); got != baseline {
+		t.Fatalf("healthy 2xx flushes with no open issue must not wake sweep: baseline=%d got=%d", baseline, got)
+	}
+
+	// A 401 flush MUST wake sweep.
+	clockMu.Lock()
+	clock = clock.Add(time.Second)
+	clockMu.Unlock()
+	mgr.Observer().ObserveSecretResponse(sec, "api.github.com", 401, "")
+	waitFor(func() bool { return mgr.SweepCount() > baseline }, "expected 401 flush to wake sweep")
+	after401 := mgr.SweepCount()
+
+	// A 200 flush entering the expiring window (< 7d) with no open issue MUST wake sweep and file EXPIRING.
+	clockMu.Lock()
+	clock = clock.Add(time.Second)
+	soonExp := clock.Add(48 * time.Hour).UTC().Format("2006-01-02 15:04:05 UTC")
+	clockMu.Unlock()
+	mgr.Observer().ObserveSecretResponse(sec, "api.github.com", 200, soonExp)
+	waitFor(func() bool {
+		desk.mu.Lock()
+		defer desk.mu.Unlock()
+		return len(desk.created) == 1
+	}, "expected expiring 200 flush to wake sweep and file EXPIRING issue")
+	if mgr.SweepCount() <= after401 {
+		t.Fatalf("expected sweep count to advance on expiring flush: after401=%d now=%d", after401, mgr.SweepCount())
+	}
+
+	// Subsequent 200 flushes while EXPIRING issue is already open and token is STILL expiring
+	// must NOT spam sweeps.
+	time.Sleep(80 * time.Millisecond)
+	afterExp := mgr.SweepCount()
+	for i := 0; i < 3; i++ {
+		clockMu.Lock()
+		clock = clock.Add(time.Second)
+		lastHealthyAt = clock
+		clockMu.Unlock()
+		mgr.Observer().ObserveSecretResponse(sec, "api.github.com", 200, soonExp)
+		target := lastHealthyAt
+		waitFor(func() bool {
+			st, err := repo.GetSecretState(ctx, sec)
+			return err == nil && st != nil && st.LastAcceptedAt != nil && !st.LastAcceptedAt.Before(target)
+		}, "expected still-expiring 200 to flush to DB")
+	}
+	time.Sleep(100 * time.Millisecond)
+	if got := mgr.SweepCount(); got != afterExp {
+		t.Fatalf("still-expiring 2xx flushes with open EXPIRING issue should not spam sweeps: baseline=%d got=%d", afterExp, got)
+	}
+
+	// A 200 flush with a fresh non-expiring token while EXPIRING issue is open MUST wake sweep and resolve it.
+	clockMu.Lock()
+	clock = clock.Add(time.Second)
+	freshExp := clock.Add(180 * 24 * time.Hour).UTC().Format("2006-01-02 15:04:05 UTC")
+	clockMu.Unlock()
+	mgr.Observer().ObserveSecretResponse(sec, "api.github.com", 200, freshExp)
+	waitFor(func() bool {
+		desk.mu.Lock()
+		defer desk.mu.Unlock()
+		return len(desk.resolved) == 1
+	}, "expected fresh-token 200 flush to wake sweep and resolve EXPIRING issue")
+}
+
+func TestRefusedTransitionToExpiringWhenAcceptedWithinWarningWindow(t *testing.T) {
+	pool := testkit.Database(t)
+	repo := store.NewRepository(pool)
+	ctx := context.Background()
+
+	clock := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	grantIdx := grants.NewIndex(grants.Options{Repo: repo, PlatformOrigin: "https://{label}.qits.example.test"})
+	sec := "PROJECT_QITS_GITHUB_BACKUP"
+	grantIdx.Adopt(grants.GrantTable{
+		Version: 1,
+		Routes: []grants.Route{{
+			Principal:   strPtr("application:qits-githost-goservice"),
+			Name:        "backup",
+			Target:      "https://api.github.com/repos/QuicklyIterateTheSoftware",
+			Secret:      &sec,
+			Inject:      strPtr("bearer"),
+			Methods:     []string{"GET"},
+			ProjectSlug: strPtr("qits"),
+			Token: &grants.TokenMetadata{
+				Provider:    strPtr("github"),
+				Owner:       strPtr("QuicklyIterateTheSoftware"),
+				Permissions: []string{"contents:write"},
+			},
+		}},
+	})
+	desk := &fakeDesk{}
+	prober := secrets.NewProber(roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		h := http.Header{}
+		h.Set("GitHub-Authentication-Token-Expiration", clock.Add(72*time.Hour).UTC().Format("2006-01-02 15:04:05 UTC"))
+		return &http.Response{StatusCode: http.StatusOK, Header: h, Body: http.NoBody}, nil
+	}))
+	mgr := secrets.NewManager(secrets.ManagerOptions{
+		Repo:          repo,
+		Grants:        grantIdx,
+		Secrets:       proxy.NewSecretStore(map[string]string{sec: "gh-val"}),
+		Prober:        prober,
+		Desk:          desk,
+		Domain:        "example.test",
+		IssuesEnabled: true,
+		ExpiryWarning: 168 * time.Hour,
+		Now:           func() time.Time { return clock },
+	})
+	mgr.SyncTable(ctx, grantIdx.Current())
+
+	// 1. Trigger REFUSED and file a REFUSED issue.
+	for i := 0; i < 3; i++ {
+		mgr.Observer().ObserveSecretResponse(sec, "api.github.com", 401, "")
+	}
+	if err := mgr.Observer().Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.Sweep(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(desk.created) != 1 || !strings.Contains(desk.created[0].title, "refused") {
+		t.Fatalf("expected 1 REFUSED issue, got %+v", desk.created)
+	}
+	refusedQID := desk.created[0].qualifiedID
+
+	// 2. Secret is accepted again (200) with expiry within 7 days (48h).
+	clock = clock.Add(5 * time.Minute)
+	soonExp := clock.Add(48 * time.Hour).UTC().Format("2006-01-02 15:04:05 UTC")
+	mgr.Observer().ObserveSecretResponse(sec, "api.github.com", 200, soonExp)
+	if err := mgr.Observer().Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	// Even before Sweep runs, computeStatus MUST report EXPIRING (not REFUSED).
+	list, err := mgr.List(ctx, "")
+	if err != nil || len(list) != 1 || list[0].Status != secrets.StatusExpiring {
+		t.Fatalf("expected status EXPIRING immediately after 200 with <7d expiry, got %+v err=%v", list, err)
+	}
+
+	// 3. Sweep resolves the REFUSED issue and opens exactly one EXPIRING issue (zero duplicate open issues).
+	if err := mgr.Sweep(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(desk.resolved) != 1 || desk.resolved[0].qualifiedID != refusedQID {
+		t.Fatalf("expected REFUSED issue %s to be resolved, got %+v", refusedQID, desk.resolved)
+	}
+	if len(desk.created) != 2 || !strings.Contains(desk.created[1].title, "expires") {
+		t.Fatalf("expected EXPIRING issue opened after REFUSED resolved, got %+v", desk.created)
+	}
+	expiringQID := desk.created[1].qualifiedID
+
+	openIss, err := repo.GetOpenSecretIssue(ctx, sec)
+	if err != nil || openIss == nil || openIss.Issue != expiringQID || openIss.ReasonKind != secrets.ReasonExpiring {
+		t.Fatalf("expected single open EXPIRING issue %s in DB, got %+v err=%v", expiringQID, openIss, err)
+	}
+	list, err = mgr.List(ctx, "")
+	if err != nil || len(list) != 1 || list[0].Status != secrets.StatusExpiring || list[0].OpenIssue == nil || *list[0].OpenIssue != expiringQID {
+		t.Fatalf("expected List to show EXPIRING with %s, got %+v err=%v", expiringQID, list, err)
+	}
+
+	// 4. Verify the same REFUSED -> EXPIRING transition via TestStored (passing probe with <7d expiry).
+	// First resolve the EXPIRING issue with a long-lived token, then refuse again, then probe with 72h expiry.
+	clock = clock.Add(5 * time.Minute)
+	mgr.Observer().ObserveSecretResponse(sec, "api.github.com", 200, clock.Add(300*24*time.Hour).UTC().Format("2006-01-02 15:04:05 UTC"))
+	_ = mgr.Observer().Flush(ctx)
+	_ = mgr.Sweep(ctx)
+	if len(desk.resolved) != 2 {
+		t.Fatalf("expected EXPIRING issue resolved by long-lived token, got %+v", desk.resolved)
+	}
+
+	clock = clock.Add(5 * time.Minute)
+	for i := 0; i < 3; i++ {
+		mgr.Observer().ObserveSecretResponse(sec, "api.github.com", 401, "")
+	}
+	_ = mgr.Observer().Flush(ctx)
+	_ = mgr.Sweep(ctx)
+	if len(desk.created) != 3 || !strings.Contains(desk.created[2].title, "refused") {
+		t.Fatalf("expected second REFUSED issue, got %+v", desk.created)
+	}
+	secondRefusedQID := desk.created[2].qualifiedID
+
+	clock = clock.Add(5 * time.Minute)
+	if _, err := mgr.TestStored(ctx, sec); err != nil {
+		t.Fatal(err)
+	}
+	if len(desk.resolved) != 3 || desk.resolved[2].qualifiedID != secondRefusedQID {
+		t.Fatalf("expected TestStored passing probe to resolve REFUSED issue %s, got %+v", secondRefusedQID, desk.resolved)
+	}
+	if len(desk.created) != 4 || !strings.Contains(desk.created[3].title, "expires") {
+		t.Fatalf("expected TestStored passing probe with <7d expiry to open EXPIRING issue, got %+v", desk.created)
+	}
+	list, err = mgr.List(ctx, "")
+	if err != nil || len(list) != 1 || list[0].Status != secrets.StatusExpiring {
+		t.Fatalf("expected status EXPIRING after passing probe with <7d expiry, got %+v err=%v", list, err)
 	}
 }

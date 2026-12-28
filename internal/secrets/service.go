@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"qits.wohlben.eu/qits-egress-goservice/internal/grants"
@@ -86,10 +87,11 @@ type acceptedMeta struct {
 // Manager coordinates secret observation, rotation detection, safe probing, listing,
 // and automated issue filing/resolution.
 type Manager struct {
-	opts     ManagerOptions
-	observer *Observer
-	log      *slog.Logger
-	wakeCh   chan struct{}
+	opts       ManagerOptions
+	observer   *Observer
+	log        *slog.Logger
+	wakeCh     chan struct{}
+	sweepCount atomic.Int64
 
 	mu           sync.Mutex
 	lastAccepted map[string]acceptedMeta
@@ -150,6 +152,9 @@ func (m *Manager) Observer() *Observer { return m.observer }
 // Prober returns the underlying Prober (useful for test transport injection).
 func (m *Manager) Prober() *Prober { return m.opts.Prober }
 
+// SweepCount reports how many times Sweep executed (useful in tests verifying wake throttling).
+func (m *Manager) SweepCount() int64 { return m.sweepCount.Load() }
+
 // SetSecrets replaces the SecretStore (used in tests/contract states).
 func (m *Manager) SetSecrets(s *proxy.SecretStore) {
 	m.mu.Lock()
@@ -209,8 +214,31 @@ func (m *Manager) handleFlushed(ev FlushedEvent) {
 	if ev.Accepted {
 		m.rememberAccepted(ev.SecretName, ev.TargetHost, ev.StatusCode, ev.At)
 	}
-	// Wake the issue sweeper so newly refused/expiring or newly accepted secrets reconcile promptly.
-	m.wakeSweep()
+	if m.shouldWakeSweep(ev) {
+		m.wakeSweep()
+	}
+}
+
+func (m *Manager) shouldWakeSweep(ev FlushedEvent) bool {
+	if !m.opts.IssuesEnabled {
+		return false
+	}
+	if ev.Count401 > 0 {
+		return true
+	}
+	expiring := ev.ExpiresAt != nil && ev.ExpiresAt.Sub(ev.At) <= m.opts.ExpiryWarning
+	switch ev.OpenIssueReason {
+	case ReasonRefused:
+		// Secret was accepted while a REFUSED issue is open: wake to auto-resolve (or transition to EXPIRING).
+		return true
+	case ReasonExpiring:
+		// Only wake if the secret is no longer within the expiring window so steady traffic
+		// with an expiring token does not wake sweeps every second.
+		return !expiring
+	default:
+		// No open issue: wake only when expiration enters the warning window.
+		return expiring
+	}
 }
 
 // Run starts the observer flush loop and background issue sweep loop until ctx is canceled.
@@ -320,7 +348,7 @@ func (m *Manager) SyncTable(ctx context.Context, table *grants.Table) {
 		}
 	}
 
-	if table != nil {
+	if table != nil && m.opts.IssuesEnabled {
 		m.wakeSweep()
 	}
 }
@@ -459,9 +487,6 @@ func (m *Manager) computeStatus(configured bool, st *store.SecretState, openIss 
 	if !configured {
 		return StatusMissing
 	}
-	if openIss != nil && openIss.ReasonKind == ReasonRefused {
-		return StatusRefused
-	}
 	if st != nil {
 		if m.isRefused(*st, now) {
 			return StatusRefused
@@ -471,12 +496,24 @@ func (m *Manager) computeStatus(configured bool, st *store.SecretState, openIss 
 				return StatusRefused
 			}
 		}
+	}
+	// An open REFUSED issue keeps status REFUSED only until the secret is accepted again.
+	// Once accepted again, fall through so an expiring token reports EXPIRING and a healthy one OK.
+	if openIss != nil && openIss.ReasonKind == ReasonRefused {
+		if st == nil || !m.isAcceptedSince(*st, openIss.OpenedAt) {
+			return StatusRefused
+		}
+	}
+	if st != nil {
 		if m.isExpiring(*st, now) {
 			return StatusExpiring
 		}
 		if st.LastAcceptedAt != nil {
 			return StatusOK
 		}
+	}
+	if openIss != nil && openIss.ReasonKind == ReasonExpiring {
+		return StatusExpiring
 	}
 	return StatusUnknown
 }

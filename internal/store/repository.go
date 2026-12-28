@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -19,10 +20,14 @@ const (
 	ClaudeCredentialRowID int16 = 1
 	// AgyCredentialRowID is the singleton primary key in egress_agy_credential.
 	AgyCredentialRowID int16 = 1
-
-	// secretIssuesLockKey is the PostgreSQL advisory lock key coordinating issue sweeps across replicas.
-	secretIssuesLockKey int64 = 0x5149545345475345 // "QITSEGSE"
 )
+
+func secretIssueLockKey(secretName string) int64 {
+	h := fnv.New64a()
+	_, _ = h.Write([]byte("qits-egress-secret-issue:"))
+	_, _ = h.Write([]byte(secretName))
+	return int64(h.Sum64())
+}
 
 // StoreOutcome is the result of a conditional grant-table upsert.
 type StoreOutcome int
@@ -682,15 +687,33 @@ func (r *Repository) SyncSecretConfig(ctx context.Context, secretName string, co
 	return rotated, err
 }
 
-// RecordSecretAccepted records an upstream 2xx acceptance for secretName.
-func (r *Repository) RecordSecretAccepted(ctx context.Context, secretName string, at time.Time, expiresAt *time.Time) error {
-	return r.run(ctx, func(ctx context.Context) error {
-		return r.q.RecordSecretAccepted(ctx, RecordSecretAcceptedParams{
+// SecretAcceptedResult reports the persisted expiry and any currently open issue reason kind
+// for a secret after recording an upstream 2xx acceptance.
+type SecretAcceptedResult struct {
+	ExpiresAt       *time.Time
+	OpenIssueReason string
+}
+
+// RecordSecretAccepted records an upstream 2xx acceptance for secretName and reports its
+// effective expires_at and any open issue reason kind in the same round-trip.
+func (r *Repository) RecordSecretAccepted(ctx context.Context, secretName string, at time.Time, expiresAt *time.Time) (SecretAcceptedResult, error) {
+	var res SecretAcceptedResult
+	err := r.run(ctx, func(ctx context.Context) error {
+		row, err := r.q.RecordSecretAccepted(ctx, RecordSecretAcceptedParams{
 			SecretName:     secretName,
 			LastAcceptedAt: ts(at),
 			ExpiresAt:      tsPtr(expiresAt),
 		})
+		if err != nil {
+			return err
+		}
+		res = SecretAcceptedResult{
+			ExpiresAt:       fromTS(row.ExpiresAt),
+			OpenIssueReason: row.OpenIssueReason,
+		}
+		return nil
 	})
+	return res, err
 }
 
 // RecordSecret401 increments the consecutive 401 counter and updates 401 timestamps.
@@ -820,11 +843,13 @@ func (r *Repository) ClearSecretIssues(ctx context.Context) error {
 	})
 }
 
-// WithSecretIssuesLock runs fn inside a transaction holding the PostgreSQL advisory lock for
-// secret issue reconciliation so multiple replicas never double-file. When tryOnly is true,
-// returns (false, nil) immediately if another replica holds the lock.
-func (r *Repository) WithSecretIssuesLock(
+// WithSecretIssueLock runs fn inside a transaction holding a per-secret PostgreSQL advisory
+// lock so multiple replicas never race on the same secret, while isolating each secret in its
+// own transaction. When tryOnly is true, returns (false, nil) immediately if another replica
+// currently holds the lock for secretName.
+func (r *Repository) WithSecretIssueLock(
 	ctx context.Context,
+	secretName string,
 	tryOnly bool,
 	fn func(ctx context.Context, txRepo *Repository) error,
 ) (bool, error) {
@@ -834,9 +859,10 @@ func (r *Repository) WithSecretIssuesLock(
 	}
 	defer tx.Rollback(ctx)
 
+	key := secretIssueLockKey(secretName)
 	qtx := r.q.WithTx(tx)
 	if tryOnly {
-		acquired, err := qtx.TryAdvisoryXactLock(ctx, secretIssuesLockKey)
+		acquired, err := qtx.TryAdvisoryXactLock(ctx, key)
 		if err != nil {
 			return false, err
 		}
@@ -844,7 +870,7 @@ func (r *Repository) WithSecretIssuesLock(
 			return false, nil
 		}
 	} else {
-		if err := qtx.AdvisoryXactLock(ctx, secretIssuesLockKey); err != nil {
+		if err := qtx.AdvisoryXactLock(ctx, key); err != nil {
 			return false, err
 		}
 	}

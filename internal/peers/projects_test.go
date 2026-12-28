@@ -15,14 +15,18 @@ func (s staticToken) Token(context.Context) (string, error) { return string(s), 
 
 func TestProjectsClientLifecycle(t *testing.T) {
 	var (
-		gotPath string
-		gotAuth string
-		gotBody map[string]any
-		status  int
-		resp    string
+		gotMethod string
+		gotPath   string
+		gotQuery  string
+		gotAuth   string
+		gotBody   map[string]any
+		status    int
+		resp      string
 	)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotMethod = r.Method
 		gotPath = r.URL.Path
+		gotQuery = r.URL.RawQuery
 		gotAuth = r.Header.Get("Authorization")
 		gotBody = nil
 		_ = json.NewDecoder(r.Body).Decode(&gotBody)
@@ -36,6 +40,20 @@ func TestProjectsClientLifecycle(t *testing.T) {
 		BaseURL: srv.URL + "/projects",
 		Tokens:  staticToken("sys-tok"),
 		Client:  srv.Client(),
+	}
+
+	// ListOpenIssues -> 200 and 500
+	status, resp = http.StatusOK, `{"entities":[{"qualifiedId":"qits-901","projectSlug":"qits","title":"Egress secret HETZNER_DNS refused"}]}`
+	listed, err := c.ListOpenIssues(context.Background())
+	if err != nil || len(listed) != 1 || listed[0].QualifiedID != "qits-901" || listed[0].ProjectSlug != "qits" || listed[0].Title != "Egress secret HETZNER_DNS refused" {
+		t.Fatalf("ListOpenIssues 200 failed: listed=%+v err=%v", listed, err)
+	}
+	if gotMethod != http.MethodGet || gotPath != "/projects/api/work" || gotQuery != "archetype=ISSUE&status=OPEN" || gotAuth != "Bearer sys-tok" {
+		t.Fatalf("unexpected ListOpenIssues request: method=%q path=%q query=%q auth=%q", gotMethod, gotPath, gotQuery, gotAuth)
+	}
+	status, resp = http.StatusInternalServerError, `{"error":"boom"}`
+	if _, err := c.ListOpenIssues(context.Background()); err == nil || !strings.Contains(err.Error(), "500") {
+		t.Fatalf("expected 500 error from ListOpenIssues, got %v", err)
 	}
 
 	// CreateIssue -> 201
@@ -82,6 +100,9 @@ func TestProjectsClientLifecycle(t *testing.T) {
 	}
 
 	// Empty base URL fails cleanly
+	if _, err := (&ProjectsClient{}).ListOpenIssues(context.Background()); err == nil {
+		t.Fatal("expected error for empty BaseURL in ListOpenIssues")
+	}
 	if _, err := (&ProjectsClient{}).CreateIssue(context.Background(), "qits", "t", "d"); err == nil {
 		t.Fatal("expected error for empty BaseURL")
 	}

@@ -18,7 +18,7 @@ func configEnvRequired(t *testing.T) {
 		"QITS_ENVIRONMENT", "QITS_RESOURCE_IDP_URL", "QITS_EGRESS_IDP_URL", "QITS_EGRESS_CLAUDE_HOSTS",
 		"QITS_INGRESS_TLS_ENABLED", "QITS_EGRESS_LEAVES_CONCURRENCY", "QITS_EGRESS_LEAVES_RENEW_FRACTION",
 		"QITS_EGRESS_PASSTHROUGH_CONNECT_PORTS", "QITS_EGRESS_PASSTHROUGH_HTTP_PORTS",
-		"QITS_EGRESS_PASSTHROUGH_PUBLIC_PORTS",
+		"QITS_EGRESS_PASSTHROUGH_PUBLIC_PORTS", "QITS_EGRESS_SECRET_ISSUES_ENABLED",
 	} {
 		t.Setenv(k, "")
 	}
@@ -52,6 +52,7 @@ func TestConfigDeployerDefaults(t *testing.T) {
 		"LeafRenewFraction":      {cfg.LeafRenewFraction, 0.6667},
 		"ClaudeRefreshMargin":    {cfg.ClaudeRefreshMargin, 60 * time.Minute},
 		"AllowPlainHTTP":         {cfg.AllowPlainHTTP, false},
+		"SecretIssuesEnabled":    {cfg.SecretIssuesEnabled, false},
 		"ClaudeHosts":            {strings.Join(cfg.ClaudeHosts, ","), "api.anthropic.com,platform.claude.com,claude.ai"},
 	}
 	for name, c := range checks {
