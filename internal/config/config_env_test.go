@@ -52,7 +52,7 @@ func TestConfigDeployerDefaults(t *testing.T) {
 		"LeafRenewFraction":      {cfg.LeafRenewFraction, 0.6667},
 		"ClaudeRefreshMargin":    {cfg.ClaudeRefreshMargin, 60 * time.Minute},
 		"AllowPlainHTTP":         {cfg.AllowPlainHTTP, false},
-		"SecretIssuesEnabled":    {cfg.SecretIssuesEnabled, false},
+		"SecretIssuesEnabled":    {cfg.SecretIssuesEnabled, true},
 		"ClaudeHosts":            {strings.Join(cfg.ClaudeHosts, ","), "api.anthropic.com,platform.claude.com,claude.ai"},
 	}
 	for name, c := range checks {
@@ -74,6 +74,7 @@ func TestConfigOverrides(t *testing.T) {
 	t.Setenv("QITS_EGRESS_PASSTHROUGH_PUBLIC_DOMAIN", " Open.Example.Test ")
 	t.Setenv("QITS_EGRESS_PASSTHROUGH_PUBLIC_PORTS", "8443,9443")
 	t.Setenv("QITS_EGRESS_GRANTS_REFRESH", "1500ms")
+	t.Setenv("QITS_EGRESS_SECRET_ISSUES_ENABLED", "false")
 	cfg, err := Load()
 	if err != nil {
 		t.Fatal(err)
@@ -98,6 +99,9 @@ func TestConfigOverrides(t *testing.T) {
 	}
 	if cfg.PassthroughPublicDom != "open.example.test" || !slices.Equal(cfg.PassthroughPublicPorts, []int{8443, 9443}) {
 		t.Errorf("public ingress override: %q %v", cfg.PassthroughPublicDom, cfg.PassthroughPublicPorts)
+	}
+	if cfg.SecretIssuesEnabled {
+		t.Error("QITS_EGRESS_SECRET_ISSUES_ENABLED=false switches secret issue filing off")
 	}
 }
 

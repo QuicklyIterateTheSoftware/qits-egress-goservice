@@ -58,6 +58,7 @@ func runTestEnv(t *testing.T, dsn string) *testkit.Idp {
 		"QITS_EGRESS_SHUTDOWN_TIMEOUT":             "2s",
 		"QITS_EGRESS_SHUTDOWN_LINGER":              "0s",
 		"QITS_EGRESS_CERTIFICATES_URL":             runTestUnreachable + "/certificates",
+		"QITS_EGRESS_PROJECTS_URL":                 runTestUnreachable + "/projects",
 		"QITS_EGRESS_CLAUDE_TOKEN_URL":             "http://127.0.0.1:1/v1/oauth/token",
 		"QITS_TRUST_ANCHORS_URL":                   runTestUnreachable + "/certificates/api/anchors",
 		"QITS_WORKLOAD_CERTIFICATE_URL":            runTestUnreachable + "/certificates/api/workload-certificates",
