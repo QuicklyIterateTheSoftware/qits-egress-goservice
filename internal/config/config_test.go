@@ -1,6 +1,7 @@
 package config
 
 import (
+	"slices"
 	"testing"
 	"time"
 )
@@ -32,6 +33,11 @@ func TestLoadDefaultsAndOverrides(t *testing.T) {
 	}
 	if cfg.ShutdownDelay != 10*time.Second || cfg.ShutdownTimeout != 5*time.Minute || cfg.ShutdownLinger != 10*time.Second {
 		t.Fatalf("unexpected shutdown defaults: %+v", cfg)
+	}
+	for _, host := range []string{"aicode.googleapis.com", "businessaicode.googleapis.com"} {
+		if !slices.Contains(cfg.AgyHosts, host) {
+			t.Fatalf("expected DefaultAgyHosts to include %q, got %v", host, cfg.AgyHosts)
+		}
 	}
 
 	t.Setenv("QITS_EGRESS_PASSTHROUGH_CONNECT_PORTS", "443,8443")

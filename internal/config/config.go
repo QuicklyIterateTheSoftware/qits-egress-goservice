@@ -11,9 +11,10 @@ import (
 )
 
 // DefaultAgyHosts are the hosts Antigravity sends its login to. jetski-webchannel is its Remote
-// Control (qits-5327).
+// Control (qits-5327); businessaicode.googleapis.com carries Gemini Live voice for Google
+// Workspace / Team / Enterprise accounts (qits-6044).
 const DefaultAgyHosts = "oauth2.googleapis.com,daily-cloudcode-pa.googleapis.com,cloudcode-pa.googleapis.com," +
-	"aicode.googleapis.com,www.googleapis.com,jetski-webchannel.googleapis.com"
+	"aicode.googleapis.com,businessaicode.googleapis.com,www.googleapis.com,jetski-webchannel.googleapis.com"
 
 // Config holds every runtime setting of qits-egress-goservice.
 type Config struct {
