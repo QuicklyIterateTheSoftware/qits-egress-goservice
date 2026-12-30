@@ -31,6 +31,22 @@
           }
         },
         {
+          "operationId": "getClaudeQuota",
+          "method": "GET",
+          "path": "/egress/api/claude-quota",
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "status": 200,
+          "file": "a-claude-credential-is-held/getClaudeQuota.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
           "operationId": "putClaudeCredential",
           "method": "PUT",
           "path": "/egress/api/claude-credential?mode=adopt",

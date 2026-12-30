@@ -152,6 +152,11 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) (err error
 		RereadEvery:   cfg.ClaudeReread,
 		Log:           log,
 	})
+	claudeQuotas := claude.NewQuotaTracker(claude.QuotaOptions{
+		Creds:   claudeCreds,
+		Timeout: cfg.ClaudeTimeout,
+		Log:     log,
+	})
 	claudeHosts := proxy.NewClaudeHosts(cfg.ClaudeHosts)
 
 	agyEndpoint := &agy.TokenEndpoint{
@@ -261,6 +266,7 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) (err error
 		Leaves:           leafMgr,
 		ClaudeHosts:      claudeHosts,
 		ClaudeCreds:      claudeCreds,
+		ClaudeQuotas:     claudeQuotas,
 		AgyHosts:         agyHosts,
 		AgyCreds:         agyCreds,
 		Passthrough:      passthrough,
@@ -340,6 +346,7 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) (err error
 		Repo:             repo,
 		Grants:           grantIdx,
 		ClaudeCreds:      claudeCreds,
+		ClaudeQuotas:     claudeQuotas,
 		AgyCreds:         agyCreds,
 		Secrets:          secretMgr,
 		ForwardDoor:      forwardDoor,

@@ -101,6 +101,37 @@ components:
           format: date-time
         lastRefreshError:
           type: [string, "null"]
+    ClaudeQuotaLimit:
+      type: object
+      description: "One observed Claude usage window (FIVE_HOUR or WEEKLY) captured from proxied response headers or an on-demand usage poll."
+      required: [window, usedPercent, resetsAt, observedAt]
+      properties:
+        window:
+          type: string
+          enum: [FIVE_HOUR, WEEKLY]
+        usedPercent:
+          type: number
+          format: double
+        resetsAt:
+          type: [string, "null"]
+          format: date-time
+        observedAt:
+          type: string
+          format: date-time
+    ClaudeQuotaStatus:
+      type: object
+      description: "Latest observed Claude usage limits held by qits-egress."
+      required: [limits, rateLimitedUntil, refreshError]
+      properties:
+        limits:
+          type: array
+          items:
+            $ref: "#/components/schemas/ClaudeQuotaLimit"
+        rateLimitedUntil:
+          type: [string, "null"]
+          format: date-time
+        refreshError:
+          type: [string, "null"]
     CredentialHeld:
       type: object
       required: [held]
@@ -565,6 +596,38 @@ paths:
         - qits:agent
         - qits:system
         - qits:admin
+        - qits:target-runner
+  /egress/api/claude-quota:
+    get:
+      summary: "Latest observed Claude usage limits, optionally refreshed from Anthropic"
+      description: "Returns the Claude 5-hour and 7-day utilization windows captured passively from proxied Anthropic responses. With refresh=true, polls Anthropic's OAuth usage endpoint using the held login while honoring HTTP 429 backoff."
+      operationId: getClaudeQuota
+      parameters:
+      - name: refresh
+        in: query
+        required: false
+        schema:
+          type: boolean
+      responses:
+        "200":
+          description: "The latest observed Claude quota snapshot"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClaudeQuotaStatus"
+        "401":
+          description: Not Authorized
+        "403":
+          description: Not Allowed
+      tags:
+      - Claude Credential Resource
+      security:
+      - SecurityScheme:
+        - qits:system
+        - qits:admin
+        - qits:admin-agent
+        - qits:desk-admin
+        - qits:agent
         - qits:target-runner
   /egress/api/grant-table:
     put:

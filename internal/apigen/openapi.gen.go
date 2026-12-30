@@ -58,6 +58,62 @@ type ClaudeCredentialStatus struct {
 	LastRefreshError *string    `json:"lastRefreshError"`
 }
 
+// ClaudeQuotaLimitWindow is the document's schema.
+type ClaudeQuotaLimitWindow struct{ isClaudeQuotaLimitWindow string }
+
+// The values of ClaudeQuotaLimitWindow. There are no others: the zero ClaudeQuotaLimitWindow is no value, and is not written.
+var (
+	ClaudeQuotaLimitWindowFiveHour = ClaudeQuotaLimitWindow{"FIVE_HOUR"}
+	ClaudeQuotaLimitWindowWeekly   = ClaudeQuotaLimitWindow{"WEEKLY"}
+)
+
+// ParseClaudeQuotaLimitWindow is the ClaudeQuotaLimitWindow that s names, or an *apicall.EnumError.
+func ParseClaudeQuotaLimitWindow(s string) (ClaudeQuotaLimitWindow, error) {
+	switch s {
+	case "FIVE_HOUR":
+		return ClaudeQuotaLimitWindowFiveHour, nil
+	case "WEEKLY":
+		return ClaudeQuotaLimitWindowWeekly, nil
+	}
+	return ClaudeQuotaLimitWindow{}, &apicall.EnumError{Enum: "ClaudeQuotaLimitWindow", Value: s}
+}
+
+// String is the value as the document writes it, "" for the zero ClaudeQuotaLimitWindow.
+func (e ClaudeQuotaLimitWindow) String() string { return e.isClaudeQuotaLimitWindow }
+
+// IsZero reports whether e is no value.
+func (e ClaudeQuotaLimitWindow) IsZero() bool { return e == ClaudeQuotaLimitWindow{} }
+
+// MarshalText refuses the zero ClaudeQuotaLimitWindow.
+func (e ClaudeQuotaLimitWindow) MarshalText() ([]byte, error) {
+	if e.IsZero() {
+		return nil, &apicall.EnumError{Enum: "ClaudeQuotaLimitWindow"}
+	}
+	return []byte(e.isClaudeQuotaLimitWindow), nil
+}
+
+// UnmarshalText refuses a value the document lacks.
+func (e *ClaudeQuotaLimitWindow) UnmarshalText(text []byte) (err error) {
+	*e, err = ParseClaudeQuotaLimitWindow(string(text))
+	return err
+}
+
+// ClaudeQuotaLimit: One observed Claude usage window (FIVE_HOUR or WEEKLY) captured from
+// proxied response headers or an on-demand usage poll.
+type ClaudeQuotaLimit struct {
+	Window      ClaudeQuotaLimitWindow `json:"window"`
+	UsedPercent float64                `json:"usedPercent"`
+	ResetsAt    *time.Time             `json:"resetsAt"`
+	ObservedAt  time.Time              `json:"observedAt"`
+}
+
+// ClaudeQuotaStatus: Latest observed Claude usage limits held by qits-egress.
+type ClaudeQuotaStatus struct {
+	Limits           []ClaudeQuotaLimit `json:"limits"`
+	RateLimitedUntil *time.Time         `json:"rateLimitedUntil"`
+	RefreshError     *string            `json:"refreshError"`
+}
+
 // CredentialHeld is the document's schema.
 type CredentialHeld struct {
 	// Always true.
@@ -515,6 +571,36 @@ func GetClaudeCredential403() GetClaudeCredentialAnswer {
 	return GetClaudeCredentialAnswer{apicall.Empty(403)}
 }
 
+// OpGetClaudeQuota is the operation getClaudeQuota.
+var OpGetClaudeQuota = apicall.Operation{ID: "getClaudeQuota", Pattern: "GET /egress/api/claude-quota"}
+
+// GetClaudeQuotaCall is a call of getClaudeQuota.
+type GetClaudeQuotaCall struct{ isGetClaudeQuotaCall apicall.Call }
+
+// Refresh is the query parameter refresh.
+func (c GetClaudeQuotaCall) Refresh() (*bool, error) {
+	return apicall.Optional(c.isGetClaudeQuotaCall, "query", "refresh", apicall.Bool)
+}
+
+// GetClaudeQuotaAnswer is an answer of getClaudeQuota. Only the functions below make one.
+type GetClaudeQuotaAnswer struct{ isGetClaudeQuotaAnswer apicall.Answer }
+
+// With is a with the header name set to value.
+func (a GetClaudeQuotaAnswer) With(name, value string) GetClaudeQuotaAnswer {
+	return GetClaudeQuotaAnswer{a.isGetClaudeQuotaAnswer.With(name, value)}
+}
+
+// GetClaudeQuota200 answers 200. The latest observed Claude quota snapshot
+func GetClaudeQuota200(body ClaudeQuotaStatus) GetClaudeQuotaAnswer {
+	return GetClaudeQuotaAnswer{apicall.JSON(200, body)}
+}
+
+// GetClaudeQuota401 answers 401. Not Authorized
+func GetClaudeQuota401() GetClaudeQuotaAnswer { return GetClaudeQuotaAnswer{apicall.Empty(401)} }
+
+// GetClaudeQuota403 answers 403. Not Allowed
+func GetClaudeQuota403() GetClaudeQuotaAnswer { return GetClaudeQuotaAnswer{apicall.Empty(403)} }
+
 // OpPutGrantTable is the operation putGrantTable.
 var OpPutGrantTable = apicall.Operation{ID: "putGrantTable", Pattern: "PUT /egress/api/grant-table"}
 
@@ -723,6 +809,9 @@ type ClaudeCredentialResourceEndpoints interface {
 	// GetClaudeCredential answers GET /egress/api/claude-credential.
 	// Whether a Claude login is held, and its state — never a token
 	GetClaudeCredential(ctx context.Context, call GetClaudeCredentialCall) (GetClaudeCredentialAnswer, error)
+	// GetClaudeQuota answers GET /egress/api/claude-quota.
+	// Latest observed Claude usage limits, optionally refreshed from Anthropic
+	GetClaudeQuota(ctx context.Context, call GetClaudeQuotaCall) (GetClaudeQuotaAnswer, error)
 }
 
 // RegisterClaudeCredentialResource registers them on mux, each behind gate. fail is the body of a 500.
@@ -735,6 +824,10 @@ func RegisterClaudeCredentialResource(mux apicall.Mux, h ClaudeCredentialResourc
 	mux.Handle(OpGetClaudeCredential.Pattern, gate(OpGetClaudeCredential, apicall.Handler(fail, func(ctx context.Context, c apicall.Call) (apicall.Answer, error) {
 		a, err := h.GetClaudeCredential(ctx, GetClaudeCredentialCall{c})
 		return a.isGetClaudeCredentialAnswer, err
+	}, options...)))
+	mux.Handle(OpGetClaudeQuota.Pattern, gate(OpGetClaudeQuota, apicall.Handler(fail, func(ctx context.Context, c apicall.Call) (apicall.Answer, error) {
+		a, err := h.GetClaudeQuota(ctx, GetClaudeQuotaCall{c})
+		return a.isGetClaudeQuotaAnswer, err
 	}, options...)))
 }
 

@@ -54,6 +54,7 @@ type Options struct {
 	Leaves          *tlsleaf.Manager
 	ClaudeHosts     *ClaudeHosts
 	ClaudeCreds     *claude.Credentials
+	ClaudeQuotas    *claude.QuotaTracker
 	AgyHosts        *AgyHosts
 	AgyCreds        *agy.Credentials
 	Passthrough     *Passthrough
@@ -1064,7 +1065,11 @@ func (p *EgressProxy) serveClaude(call *callContext, target *AbsoluteTarget) {
 	if target.Query != "" {
 		targetURL += "?" + target.Query
 	}
-	p.roundTripAndWrite(call, targetURL, target.Host, outHeaders, body, cl, scrubber, dropCookies, customTransport, retry, nil)
+	var onResp func(*http.Response)
+	if p.opts.ClaudeQuotas != nil {
+		onResp = p.opts.ClaudeQuotas.ObserveResponse
+	}
+	p.roundTripAndWrite(call, targetURL, target.Host, outHeaders, body, cl, scrubber, dropCookies, customTransport, retry, onResp)
 }
 
 func (p *EgressProxy) serveAgy(call *callContext, target *AbsoluteTarget) {

@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"qits.wohlben.eu/qits-egress-goservice/internal/claude"
 	"qits.wohlben.eu/qits-egress-goservice/internal/grants"
 	"qits.wohlben.eu/qits-egress-goservice/internal/proxy"
 	"qits.wohlben.eu/qits-egress-goservice/internal/secrets"
@@ -45,6 +46,8 @@ func (s *states) reset() {
 		s.t.Fatal(err)
 	}
 	s.env.ClaudeCreds.Clear()
+	s.env.ClaudeQuotas.Clear()
+	s.env.ClaudeQuotas.SetTransport(nil)
 	if err := s.env.Repo.ClearAgyCredential(ctx); err != nil {
 		s.t.Fatal(err)
 	}
@@ -132,6 +135,13 @@ func (s *states) seedClaudeCredential() {
 	if err := s.env.ClaudeCreds.Reload(context.Background()); err != nil {
 		s.t.Fatal(err)
 	}
+	obs := time.Date(2030, 12, 1, 12, 0, 0, 0, time.UTC)
+	reset5h := time.Date(2030, 12, 1, 17, 0, 0, 0, time.UTC)
+	reset7d := time.Date(2030, 12, 8, 12, 0, 0, 0, time.UTC)
+	s.env.ClaudeQuotas.Seed(
+		claude.QuotaLimit{Window: claude.QuotaWindowFiveHour, UsedPercent: 37, ResetsAt: &reset5h, ObservedAt: obs},
+		claude.QuotaLimit{Window: claude.QuotaWindowWeekly, UsedPercent: 98, ResetsAt: &reset7d, ObservedAt: obs},
+	)
 }
 
 func (s *states) seedAgyCredential() {

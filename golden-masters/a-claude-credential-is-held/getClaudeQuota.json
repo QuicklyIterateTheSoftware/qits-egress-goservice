@@ -1,0 +1,18 @@
+{
+  "limits": [
+    {
+      "window": "FIVE_HOUR",
+      "usedPercent": 37,
+      "resetsAt": "2026-01-01T00:00:00Z",
+      "observedAt": "2026-01-01T00:00:00Z"
+    },
+    {
+      "window": "WEEKLY",
+      "usedPercent": 98,
+      "resetsAt": "2026-01-01T00:00:00Z",
+      "observedAt": "2026-01-01T00:00:00Z"
+    }
+  ],
+  "rateLimitedUntil": null,
+  "refreshError": null
+}

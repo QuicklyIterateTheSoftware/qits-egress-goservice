@@ -340,9 +340,10 @@ type Env struct {
 	Repo        *store.Repository
 	Idp         *Idp
 	CA          *TestCA
-	Grants      *grants.Index
-	ClaudeCreds *claude.Credentials
-	AgyCreds    *agy.Credentials
+	Grants       *grants.Index
+	ClaudeCreds  *claude.Credentials
+	ClaudeQuotas *claude.QuotaTracker
+	AgyCreds     *agy.Credentials
 	Secrets     *secrets.Manager
 	Leaves      *tlsleaf.Manager
 	Proxy       *proxy.EgressProxy
@@ -407,6 +408,11 @@ func Start(t testing.TB, opts Options) *Env {
 		RereadEvery:   time.Hour,
 		Now:           opts.Now,
 		Log:           log,
+	})
+	claudeQuotas := claude.NewQuotaTracker(claude.QuotaOptions{
+		Creds: claudeCreds,
+		Now:   opts.Now,
+		Log:   log,
 	})
 
 	agyURL := opts.AgyTokenURL
@@ -492,6 +498,7 @@ func Start(t testing.TB, opts Options) *Env {
 		Leaves:           leafMgr,
 		ClaudeHosts:      proxy.NewClaudeHosts([]string{"api.anthropic.com", "platform.claude.com", "claude.ai"}),
 		ClaudeCreds:      claudeCreds,
+		ClaudeQuotas:     claudeQuotas,
 		AgyHosts:         proxy.NewAgyHosts(strings.Split(config.DefaultAgyHosts, ",")),
 		AgyCreds:         agyCreds,
 		Passthrough:      pt,
@@ -530,6 +537,7 @@ func Start(t testing.TB, opts Options) *Env {
 		Repo:             repo,
 		Grants:           grantIdx,
 		ClaudeCreds:      claudeCreds,
+		ClaudeQuotas:     claudeQuotas,
 		AgyCreds:         agyCreds,
 		Secrets:          secretMgr,
 		ForwardDoor:      forwardDoor,
@@ -554,9 +562,10 @@ func Start(t testing.TB, opts Options) *Env {
 		Repo:        repo,
 		Idp:         idp,
 		CA:          ca,
-		Grants:      grantIdx,
-		ClaudeCreds: claudeCreds,
-		AgyCreds:    agyCreds,
+		Grants:       grantIdx,
+		ClaudeCreds:  claudeCreds,
+		ClaudeQuotas: claudeQuotas,
+		AgyCreds:     agyCreds,
 		Secrets:     secretMgr,
 		Leaves:      leafMgr,
 		Proxy:       egressProxy,

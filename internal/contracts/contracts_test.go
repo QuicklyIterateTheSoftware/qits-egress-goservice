@@ -343,6 +343,7 @@ func TestEveryCallHasAPact(t *testing.T) {
 		Pacts: ownPacts(t),
 		Excluded: map[string]string{
 			"internal/agy.TokenEndpoint.Refresh":           "third-party Google OAuth2 token endpoint (oauth2.googleapis.com), not a qits service",
+			"internal/claude.QuotaTracker.fetchUsage":      "third-party Anthropic OAuth usage endpoint (api.anthropic.com/api/oauth/usage), not a qits service",
 			"internal/claude.TokenEndpoint.Refresh":        "third-party Anthropic OAuth token endpoint (platform.claude.com), not a qits service",
 			"internal/proxy.EgressProxy.roundTripAndWrite": "egress proxy forwards caller requests to third-party targets and caller-selected platform routes, not a fixed qits service contract",
 			"internal/secrets.Prober.Probe":                "probes third-party upstream targets declared in adopted egress grant routes (e.g. api.github.com, api.hetzner.cloud), not a qits service",

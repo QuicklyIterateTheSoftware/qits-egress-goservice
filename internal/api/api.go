@@ -47,10 +47,11 @@ const (
 
 // Handler holds dependencies for the management HTTP API.
 type Handler struct {
-	Repo        *store.Repository
-	Grants      *grants.Index
-	ClaudeCreds *claude.Credentials
-	AgyCreds    *agy.Credentials
+	Repo         *store.Repository
+	Grants       *grants.Index
+	ClaudeCreds  *claude.Credentials
+	ClaudeQuotas *claude.QuotaTracker
+	AgyCreds     *agy.Credentials
 	Secrets     *secrets.Manager
 	ForwardDoor http.Handler
 	Validator   *auth.Validator
@@ -99,6 +100,7 @@ var roles = map[apicall.Operation][]string{
 	apigen.OpGetGrantTable:       {RoleSystem, RoleAdmin, RoleAdminAgent, RoleDeskAdmin, RoleAgent},
 	apigen.OpPutClaudeCredential: {RoleTargetRunner, RoleSystem},
 	apigen.OpGetClaudeCredential: {RoleAgent, RoleSystem, RoleAdmin, RoleTargetRunner},
+	apigen.OpGetClaudeQuota:      {RoleSystem, RoleAdmin, RoleAdminAgent, RoleDeskAdmin, RoleAgent, RoleTargetRunner},
 	apigen.OpPutAgyCredential:    {RoleTargetRunner, RoleSystem},
 	apigen.OpGetAgyCredential:    {RoleAgent, RoleSystem, RoleAdmin, RoleTargetRunner},
 	apigen.OpListEgressSecrets:   {RoleSystem, RoleAdmin, RoleAdminAgent, RoleDeskAdmin, RoleAgent},
@@ -488,6 +490,43 @@ func (h Handler) GetClaudeCredential(ctx context.Context, _ apigen.GetClaudeCred
 		UpdatedAt:        &upd,
 		LastRefreshAt:    held.LastRefreshAt,
 		LastRefreshError: held.LastRefreshError,
+	}), nil
+}
+
+// GetClaudeQuota returns the latest observed Claude usage limits, optionally refreshing them from
+// Anthropic's OAuth usage endpoint when refresh=true (qits-6026).
+func (h Handler) GetClaudeQuota(ctx context.Context, call apigen.GetClaudeQuotaCall) (apigen.GetClaudeQuotaAnswer, error) {
+	if h.ClaudeQuotas == nil {
+		return apigen.GetClaudeQuota200(apigen.ClaudeQuotaStatus{
+			Limits:           []apigen.ClaudeQuotaLimit{},
+			RateLimitedUntil: nil,
+			RefreshError:     nil,
+		}), nil
+	}
+	refresh, _ := call.Refresh()
+	var snap claude.QuotaSnapshot
+	if refresh != nil && *refresh {
+		snap = h.ClaudeQuotas.Refresh(ctx)
+	} else {
+		snap = h.ClaudeQuotas.Snapshot()
+	}
+	limits := make([]apigen.ClaudeQuotaLimit, 0, len(snap.Limits))
+	for _, l := range snap.Limits {
+		win, err := apigen.ParseClaudeQuotaLimitWindow(l.Window)
+		if err != nil {
+			continue
+		}
+		limits = append(limits, apigen.ClaudeQuotaLimit{
+			Window:      win,
+			UsedPercent: l.UsedPercent,
+			ResetsAt:    l.ResetsAt,
+			ObservedAt:  l.ObservedAt,
+		})
+	}
+	return apigen.GetClaudeQuota200(apigen.ClaudeQuotaStatus{
+		Limits:           limits,
+		RateLimitedUntil: snap.RateLimitedUntil,
+		RefreshError:     snap.RefreshError,
 	}), nil
 }
 
