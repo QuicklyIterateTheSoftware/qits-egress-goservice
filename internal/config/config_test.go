@@ -27,6 +27,9 @@ func TestLoadDefaultsAndOverrides(t *testing.T) {
 	if cfg.GrantTablePublisher != "dev-qits-deployments-goservice" {
 		t.Fatalf("unexpected publisher: %q", cfg.GrantTablePublisher)
 	}
+	if cfg.CredentialWriter != "dev-qits-workspaces-goservice" {
+		t.Fatalf("unexpected credential writer: %q", cfg.CredentialWriter)
+	}
 	if cfg.ShutdownDelay != 10*time.Second || cfg.ShutdownTimeout != 5*time.Minute || cfg.ShutdownLinger != 10*time.Second {
 		t.Fatalf("unexpected shutdown defaults: %+v", cfg)
 	}

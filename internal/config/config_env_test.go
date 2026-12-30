@@ -19,6 +19,7 @@ func configEnvRequired(t *testing.T) {
 		"QITS_INGRESS_TLS_ENABLED", "QITS_EGRESS_LEAVES_CONCURRENCY", "QITS_EGRESS_LEAVES_RENEW_FRACTION",
 		"QITS_EGRESS_PASSTHROUGH_CONNECT_PORTS", "QITS_EGRESS_PASSTHROUGH_HTTP_PORTS",
 		"QITS_EGRESS_PASSTHROUGH_PUBLIC_PORTS", "QITS_EGRESS_SECRET_ISSUES_ENABLED",
+		"QITS_EGRESS_CREDENTIAL_WRITER",
 	} {
 		t.Setenv(k, "")
 	}
@@ -75,6 +76,7 @@ func TestConfigOverrides(t *testing.T) {
 	t.Setenv("QITS_EGRESS_PASSTHROUGH_PUBLIC_PORTS", "8443,9443")
 	t.Setenv("QITS_EGRESS_GRANTS_REFRESH", "1500ms")
 	t.Setenv("QITS_EGRESS_SECRET_ISSUES_ENABLED", "false")
+	t.Setenv("QITS_EGRESS_CREDENTIAL_WRITER", " dev-other-client ")
 	cfg, err := Load()
 	if err != nil {
 		t.Fatal(err)
@@ -87,6 +89,9 @@ func TestConfigOverrides(t *testing.T) {
 	}
 	if cfg.GrantsRefresh != 1500*time.Millisecond {
 		t.Errorf("duration override: %v", cfg.GrantsRefresh)
+	}
+	if cfg.CredentialWriter != "dev-other-client" {
+		t.Errorf("credential writer override: %q", cfg.CredentialWriter)
 	}
 	if cfg.IngressTLS {
 		t.Error("the setting turns direct ingress off")

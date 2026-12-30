@@ -239,6 +239,28 @@ func TestRunServesDirectIngressOverTLS(t *testing.T) {
 	if res.StatusCode != http.StatusOK || !strings.Contains(string(body), `"version":7`) {
 		t.Fatalf("read back: %d %s", res.StatusCode, body)
 	}
+
+	// The configured credential writer (dev-qits-workspaces-goservice) may write both model
+	// logins, the publisher neither.
+	writer := idp.Mint(t, []string{"qits:system", "clients/dev-qits-workspaces-goservice"},
+		map[string]any{"sub": "dev-qits-workspaces-goservice"})
+	for _, path := range []string{"/egress/api/claude-credential", "/egress/api/agy-credential"} {
+		for bearer, want := range map[string]int{pub: http.StatusForbidden, writer: http.StatusNoContent} {
+			req, _ := http.NewRequest(http.MethodPut, secure+path+"?mode=replace",
+				strings.NewReader(`{"accessToken":"test-access","refreshToken":"test-refresh","expiresAt":4102444800000}`))
+			req.Host = host
+			req.Header.Set("Authorization", "Bearer "+bearer)
+			req.Header.Set("Content-Type", "application/json")
+			res, err := tlsClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			res.Body.Close()
+			if res.StatusCode != want {
+				t.Errorf("PUT %s: %d, want %d", path, res.StatusCode, want)
+			}
+		}
+	}
 }
 
 // NativeConfigResolutionTest.theSettingTurnsAllOfDirectIngressOff and

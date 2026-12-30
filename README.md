@@ -6,12 +6,24 @@ The platform's egress gateway in Go, replacing the native Quarkus `qits-egress-s
 
 - `8080` / `443` (management, direct ingress with `tls: wildcard`, in-memory cert reload):
   - `PUT`/`GET /egress/api/grant-table` (deployer-only push, conditional version upsert, 5s replica refresh)
-  - `PUT`/`GET /egress/api/claude-credential` (runner hand-over/replace, unstored refresh-before-store, row-locked refresh)
+  - `PUT`/`GET /egress/api/claude-credential` (hand-over/replace, unstored refresh-before-store, row-locked refresh)
+  - `PUT`/`GET /egress/api/agy-credential` (the same for the Antigravity login)
   - `GET /egress/api/forward` (WebSocket forward door splicing to `127.0.0.1:8081` with caller attribution)
   - `/egress/q/health/live`, `/egress/q/health/ready`, `/egress/q/openapi`
 - `8081` (plain HTTP/1.1 proxy): gateway form `/<route>/<rest>`, absolute-form, `CONNECT`, WebSocket splice, passthrough SSRF filtering, secret injection & streaming response scrubbing, platform RFC 8693 token exchange, Claude placeholder rewriting & synthetic refresh, one retry with the reread login when an injected Claude token is refused (bodies up to 8 MiB), structured audit logging (`eu.wohlben.qits.egress.audit`), and graceful drain.
 - `8082` (mTLS proxy): same handler over TLS with rotating workload certificate (`trust.Workload`) and anchors-only client cert authentication (`trust.Anchors`).
 - `127.0.0.1:8443` (loopback TLS interception): per-host leaf certificates issued by `qits-certificates` (`POST /certificates/api/leaves`), picked per handshake by SNI.
+
+## Who writes the model logins
+
+Two callers may `PUT` a Claude or Antigravity login:
+
+- a target runner (`qits:target-runner`)
+- the credential writer, one service client: `QITS_EGRESS_CREDENTIAL_WRITER`, default
+  `<env>-qits-workspaces-goservice`. Its token needs that `sub`, `clients/<sub>` and `qits:system`.
+
+Every other `qits:system` client gets a 403. No answer holds a token: the `GET` says only whether a
+login is held, and its state. A refused `PUT` (400, 422) leaves the stored login as it was.
 
 ## What the proxy enforces
 

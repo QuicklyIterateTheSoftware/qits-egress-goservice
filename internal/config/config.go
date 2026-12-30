@@ -51,9 +51,11 @@ type Config struct {
 
 	// Grant table & platform routes
 	GrantTablePublisher string
-	GrantsRefresh       time.Duration
-	PlatformOrigin      string
-	AllowPlainHTTP      bool
+	// CredentialWriter is the service client that may write the model logins beside the target runner.
+	CredentialWriter string
+	GrantsRefresh    time.Duration
+	PlatformOrigin   string
+	AllowPlainHTTP   bool
 
 	// Certificates & leaves
 	CertificatesURL          string
@@ -262,6 +264,7 @@ func Load() (Config, error) {
 		ClockSkew:           dur("QITS_EGRESS_IDP_CLOCK_SKEW", 30*time.Second),
 
 		GrantTablePublisher: getEnv("QITS_EGRESS_GRANT_TABLE_PUBLISHER", env+"-qits-deployments-goservice"),
+		CredentialWriter:    getEnv("QITS_EGRESS_CREDENTIAL_WRITER", env+"-qits-workspaces-goservice"),
 		GrantsRefresh:       dur("QITS_EGRESS_GRANTS_REFRESH", 5*time.Second),
 		PlatformOrigin:      getEnv("QITS_EGRESS_PLATFORM_ORIGIN", "https://{label}.qits."+domain),
 		AllowPlainHTTP:      boolEnv("QITS_EGRESS_ALLOW_PLAIN_HTTP", false),

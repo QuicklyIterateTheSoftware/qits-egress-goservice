@@ -1,6 +1,7 @@
 // Package api serves the qits-egress management HTTP surface on 8080/443:
 //   - PUT/GET /egress/api/grant-table
 //   - PUT/GET /egress/api/claude-credential
+//   - PUT/GET /egress/api/agy-credential
 //   - GET /egress/api/forward (WebSocket forward door)
 //   - /egress/q/health/* and /egress/q/openapi
 package api
@@ -55,8 +56,11 @@ type Handler struct {
 	Validator   *auth.Validator
 	Probes      *health.Registry
 	Publisher   string // expected sub of qits-deployments client, e.g. "dev-qits-deployments"
-	Environment string
-	Log         *slog.Logger
+	// CredentialWriter is the sub of the one service client that may write the model logins
+	// beside the target runner, e.g. "dev-qits-workspaces-goservice". Empty admits none.
+	CredentialWriter string
+	Environment      string
+	Log              *slog.Logger
 }
 
 // New builds the complete management HTTP handler wrapped in httpx.Middleware.
@@ -93,9 +97,9 @@ var wire = apicall.Options{NoNewline: true}
 var roles = map[apicall.Operation][]string{
 	apigen.OpPutGrantTable:       {RoleSystem},
 	apigen.OpGetGrantTable:       {RoleSystem, RoleAdmin, RoleAdminAgent, RoleDeskAdmin, RoleAgent},
-	apigen.OpPutClaudeCredential: {RoleTargetRunner},
+	apigen.OpPutClaudeCredential: {RoleTargetRunner, RoleSystem},
 	apigen.OpGetClaudeCredential: {RoleAgent, RoleSystem, RoleAdmin, RoleTargetRunner},
-	apigen.OpPutAgyCredential:    {RoleTargetRunner},
+	apigen.OpPutAgyCredential:    {RoleTargetRunner, RoleSystem},
 	apigen.OpGetAgyCredential:    {RoleAgent, RoleSystem, RoleAdmin, RoleTargetRunner},
 	apigen.OpListEgressSecrets:   {RoleSystem, RoleAdmin, RoleAdminAgent, RoleDeskAdmin, RoleAgent},
 	apigen.OpTestEgressSecret:    {RoleAdmin, RoleAdminAgent, RoleSystem},
@@ -144,12 +148,23 @@ func (h Handler) requireRoles(roles ...string) func(http.Handler) http.Handler {
 	return h.Validator.Middleware(roles...)
 }
 
-func (h Handler) isPublisher(c *auth.Claims) bool {
-	if c == nil || h.Publisher == "" {
-		return false
-	}
-	sub := c.Subject
-	return sub != "" && sub == h.Publisher && c.HasRole("clients/"+sub) && c.HasRole(RoleSystem)
+func (h Handler) isPublisher(c *auth.Claims) bool { return isServiceClient(c, h.Publisher) }
+
+func (h Handler) isCredentialWriter(c *auth.Claims) bool {
+	return isServiceClient(c, h.CredentialWriter)
+}
+
+// isServiceClient says whether c is the service client sub's own token. An empty sub is nobody.
+func isServiceClient(c *auth.Claims, sub string) bool {
+	return c != nil && sub != "" && c.Subject == sub && c.HasRole("clients/"+sub) && c.HasRole(RoleSystem)
+}
+
+// mayWriteCredentials says whether the caller may write a model login: the target runner or the
+// credential writer. auth.Validator.Middleware admits every qits:system client, so the handlers
+// ask this too. Without a Validator there are no claims, and nobody is refused.
+func (h Handler) mayWriteCredentials(ctx context.Context) bool {
+	c := auth.ClaimsFrom(ctx)
+	return c == nil || c.HasRole(RoleTargetRunner) || h.isCredentialWriter(c)
 }
 
 func (h Handler) publisherPrincipal() string {
@@ -301,15 +316,14 @@ func (h Handler) GetGrantTable(ctx context.Context, _ apigen.GetGrantTableCall) 
 	return apigen.GetGrantTable200(out), nil
 }
 
-// PutClaudeCredential stores the Claude login the runner hands over, refreshed first when it is
-// about to expire.
+// PutClaudeCredential stores the Claude login the runner or the credential writer hands over,
+// refreshed first when it is about to expire.
 func (h Handler) PutClaudeCredential(ctx context.Context, call apigen.PutClaudeCredentialCall) (none apigen.PutClaudeCredentialAnswer, _ error) {
 	refuse := func(text string) (apigen.PutClaudeCredentialAnswer, error) {
 		return apigen.PutClaudeCredential400(apigen.Error{Error: text}), nil
 	}
-	// auth.Validator.Middleware always admits qits:system; only the runner writes the login.
-	if c := auth.ClaimsFrom(ctx); c != nil && !c.HasRole(RoleTargetRunner) {
-		return apigen.PutClaudeCredential403(apigen.Error{Error: "only the target runner writes the claude credential"}), nil
+	if !h.mayWriteCredentials(ctx) {
+		return apigen.PutClaudeCredential403(apigen.Error{Error: "only the target runner and the credential writer write the claude credential"}), nil
 	}
 	mode, err := call.Mode()
 	if err != nil {
@@ -328,9 +342,9 @@ func (h Handler) PutClaudeCredential(ctx context.Context, call apigen.PutClaudeC
 		return refuse("the placeholder is not a login")
 	}
 
-	runner := "-"
+	writer := "-"
 	if c := auth.ClaimsFrom(ctx); c != nil && strings.TrimSpace(c.Subject) != "" {
-		runner = c.Subject
+		writer = c.Subject
 	}
 
 	now := time.Now().UTC()
@@ -408,7 +422,7 @@ func (h Handler) PutClaudeCredential(ctx context.Context, call apigen.PutClaudeC
 		Scopes:           scopesStr,
 		SubscriptionType: login.SubscriptionType,
 		RateLimitTier:    login.RateLimitTier,
-		Source:           sourcePrefix + runner,
+		Source:           sourcePrefix + writer,
 	}
 
 	if overUnusable || mode == apigen.PutClaudeCredentialModeReplace {
@@ -477,14 +491,14 @@ func (h Handler) GetClaudeCredential(ctx context.Context, _ apigen.GetClaudeCred
 	}), nil
 }
 
-// PutAgyCredential stores the Antigravity (AGY) login the runner hands over, refreshed first
-// when it is about to expire (qits-5265).
+// PutAgyCredential stores the Antigravity (AGY) login the runner or the credential
+// writer hands over, refreshed first when it is about to expire (qits-5265).
 func (h Handler) PutAgyCredential(ctx context.Context, call apigen.PutAgyCredentialCall) (none apigen.PutAgyCredentialAnswer, _ error) {
 	refuse := func(text string) (apigen.PutAgyCredentialAnswer, error) {
 		return apigen.PutAgyCredential400(apigen.Error{Error: text}), nil
 	}
-	if c := auth.ClaimsFrom(ctx); c != nil && !c.HasRole(RoleTargetRunner) {
-		return apigen.PutAgyCredential403(apigen.Error{Error: "only the target runner writes the agy credential"}), nil
+	if !h.mayWriteCredentials(ctx) {
+		return apigen.PutAgyCredential403(apigen.Error{Error: "only the target runner and the credential writer write the agy credential"}), nil
 	}
 	mode, err := call.Mode()
 	if err != nil {
@@ -503,9 +517,9 @@ func (h Handler) PutAgyCredential(ctx context.Context, call apigen.PutAgyCredent
 		return refuse("the placeholder is not a login")
 	}
 
-	runner := "-"
+	writer := "-"
 	if c := auth.ClaimsFrom(ctx); c != nil && strings.TrimSpace(c.Subject) != "" {
-		runner = c.Subject
+		writer = c.Subject
 	}
 
 	now := time.Now().UTC()
@@ -567,7 +581,7 @@ func (h Handler) PutAgyCredential(ctx context.Context, call apigen.PutAgyCredent
 		ExpiresAt:    *expiresAt,
 		AuthMethod:   login.AuthMethod,
 		IDTokenEmail: login.IDTokenEmail,
-		Source:       sourcePrefix + runner,
+		Source:       sourcePrefix + writer,
 	}
 
 	if overUnusable || mode == apigen.PutAgyCredentialModeReplace {

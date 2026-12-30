@@ -327,6 +327,10 @@ type Options struct {
 	IssuesEnabled  bool
 	Domain         string
 	Now            func() time.Time
+	// CredentialWriter is the client that may write the model logins; "dev-qits-workspaces" when empty.
+	CredentialWriter string
+	// Log takes everything the service logs, in place of stderr or nothing.
+	Log *slog.Logger
 }
 
 // Env is a running in-process test instance of qits-egress-goservice.
@@ -356,6 +360,13 @@ func Start(t testing.TB, opts Options) *Env {
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	if testing.Verbose() {
 		log = slog.New(slog.NewTextHandler(os.Stderr, nil))
+	}
+	if opts.Log != nil {
+		log = opts.Log
+	}
+	credentialWriter := opts.CredentialWriter
+	if credentialWriter == "" {
+		credentialWriter = "dev-qits-workspaces"
 	}
 
 	platformOrigin := opts.PlatformOrigin
@@ -516,17 +527,18 @@ func Start(t testing.TB, opts Options) *Env {
 	probes.AddReadiness("database", pool.Ping)
 
 	h := api.Handler{
-		Repo:        repo,
-		Grants:      grantIdx,
-		ClaudeCreds: claudeCreds,
-		AgyCreds:    agyCreds,
-		Secrets:     secretMgr,
-		ForwardDoor: forwardDoor,
-		Validator:   validator,
-		Probes:      &probes,
-		Publisher:   "dev-qits-deployments",
-		Environment: "dev",
-		Log:         log,
+		Repo:             repo,
+		Grants:           grantIdx,
+		ClaudeCreds:      claudeCreds,
+		AgyCreds:         agyCreds,
+		Secrets:          secretMgr,
+		ForwardDoor:      forwardDoor,
+		Validator:        validator,
+		Probes:           &probes,
+		Publisher:        "dev-qits-deployments",
+		CredentialWriter: credentialWriter,
+		Environment:      "dev",
+		Log:              log,
 	}
 	wrapped := ingress.Wrap(api.New(h), ingress.Options{
 		Gate:   normalizer,

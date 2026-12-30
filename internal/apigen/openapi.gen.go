@@ -342,7 +342,7 @@ func PutAgyCredential400(body Error) PutAgyCredentialAnswer {
 	return PutAgyCredentialAnswer{apicall.JSON(400, body)}
 }
 
-// PutAgyCredential403 answers 403. Not the runner
+// PutAgyCredential403 answers 403. Neither the target runner nor the credential writer
 func PutAgyCredential403(body Error) PutAgyCredentialAnswer {
 	return PutAgyCredentialAnswer{apicall.JSON(403, body)}
 }
@@ -465,7 +465,7 @@ func PutClaudeCredential400(body Error) PutClaudeCredentialAnswer {
 	return PutClaudeCredentialAnswer{apicall.JSON(400, body)}
 }
 
-// PutClaudeCredential403 answers 403. Not the runner
+// PutClaudeCredential403 answers 403. Neither the target runner nor the credential writer
 func PutClaudeCredential403(body Error) PutClaudeCredentialAnswer {
 	return PutClaudeCredentialAnswer{apicall.JSON(403, body)}
 }
@@ -693,7 +693,8 @@ var OpOpenForward = apicall.Operation{ID: "openForward", Pattern: "GET /egress/a
 // AgyCredentialResourceEndpoints are the operations of the tag Agy Credential Resource.
 type AgyCredentialResourceEndpoints interface {
 	// PutAgyCredential answers PUT /egress/api/agy-credential.
-	// Hand the Antigravity login over (adopt) or replace it after a sign-in (the runner only)
+	// Hand the Antigravity login over (adopt) or replace it after a sign-in (the target runner
+	// and the credential writer only)
 	PutAgyCredential(ctx context.Context, call PutAgyCredentialCall) (PutAgyCredentialAnswer, error)
 	// GetAgyCredential answers GET /egress/api/agy-credential.
 	// Whether an Antigravity login is held, and its state — never a token
@@ -716,7 +717,8 @@ func RegisterAgyCredentialResource(mux apicall.Mux, h AgyCredentialResourceEndpo
 // ClaudeCredentialResourceEndpoints are the operations of the tag Claude Credential Resource.
 type ClaudeCredentialResourceEndpoints interface {
 	// PutClaudeCredential answers PUT /egress/api/claude-credential.
-	// Hand the Claude login over (adopt) or replace it after a sign-in (the runner only)
+	// Hand the Claude login over (adopt) or replace it after a sign-in (the target runner and the
+	// credential writer only)
 	PutClaudeCredential(ctx context.Context, call PutClaudeCredentialCall) (PutClaudeCredentialAnswer, error)
 	// GetClaudeCredential answers GET /egress/api/claude-credential.
 	// Whether a Claude login is held, and its state — never a token

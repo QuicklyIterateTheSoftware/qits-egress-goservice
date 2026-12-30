@@ -417,7 +417,7 @@ paths:
   /egress/api/agy-credential:
     put:
       summary: Hand the Antigravity login over (adopt) or replace it after a sign-in (the
-        runner only)
+        target runner and the credential writer only)
       operationId: putAgyCredential
       parameters:
       - name: mode
@@ -442,7 +442,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
         "403":
-          description: Not the runner
+          description: Neither the target runner nor the credential writer
           content:
             application/json:
               schema:
@@ -467,6 +467,7 @@ paths:
       security:
       - SecurityScheme:
         - qits:target-runner
+        - qits:system
     get:
       summary: "Whether an Antigravity login is held, and its state — never a token"
       operationId: getAgyCredential
@@ -492,7 +493,7 @@ paths:
   /egress/api/claude-credential:
     put:
       summary: Hand the Claude login over (adopt) or replace it after a sign-in (the
-        runner only)
+        target runner and the credential writer only)
       operationId: putClaudeCredential
       parameters:
       - name: mode
@@ -517,7 +518,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
         "403":
-          description: Not the runner
+          description: Neither the target runner nor the credential writer
           content:
             application/json:
               schema:
@@ -542,6 +543,7 @@ paths:
       security:
       - SecurityScheme:
         - qits:target-runner
+        - qits:system
     get:
       summary: "Whether a Claude login is held, and its state — never a token"
       operationId: getClaudeCredential

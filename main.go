@@ -337,17 +337,18 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) (err error
 	}
 
 	appHandler := api.New(api.Handler{
-		Repo:        repo,
-		Grants:      grantIdx,
-		ClaudeCreds: claudeCreds,
-		AgyCreds:    agyCreds,
-		Secrets:     secretMgr,
-		ForwardDoor: forwardDoor,
-		Validator:   validator,
-		Probes:      &probes,
-		Publisher:   cfg.GrantTablePublisher,
-		Environment: cfg.Environment,
-		Log:         log,
+		Repo:             repo,
+		Grants:           grantIdx,
+		ClaudeCreds:      claudeCreds,
+		AgyCreds:         agyCreds,
+		Secrets:          secretMgr,
+		ForwardDoor:      forwardDoor,
+		Validator:        validator,
+		Probes:           &probes,
+		Publisher:        cfg.GrantTablePublisher,
+		CredentialWriter: cfg.CredentialWriter,
+		Environment:      cfg.Environment,
+		Log:              log,
 	})
 	handler := ingress.Wrap(appHandler, ingress.Options{
 		Gate:   normalizer,
