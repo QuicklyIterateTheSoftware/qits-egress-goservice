@@ -102,20 +102,40 @@ func TestFormatIssueDescriptionHard280Limit(t *testing.T) {
 		SettingKey:  "QITS_EGRESS_SECRET_PROJECT_QITS_GITHUB_BACKUP",
 		Command:     "qits egress secrets set GITHUB_BACKUP --project qits",
 	}
-	pageURL := secrets.SecretsPageURL("wohlben.eu", id.Name)
+	pageLink := secrets.SecretsPageLink(id.Name)
+	wantLink := "[Egress secrets](/system/egress/secrets#PROJECT_QITS_GITHUB_BACKUP)"
+	if pageLink != wantLink {
+		t.Fatalf("unexpected pageLink: got %q want %q", pageLink, wantLink)
+	}
 	longImpact := strings.Repeat("automated git backup push and archive repository twin rename ", 8)
 
-	desc := secrets.FormatIssueDescription(id, secrets.ReasonRefused, longImpact, pageURL, nil, time.Now().UTC())
+	desc := secrets.FormatIssueDescription(id, secrets.ReasonRefused, longImpact, pageLink, nil, time.Now().UTC())
 	if n := utf8.RuneCountInString(desc); n > secrets.MaxIssueDescriptionRunes {
 		t.Fatalf("description exceeded 280 runes (%d): %q", n, desc)
 	}
-	for _, must := range []string{id.Name, "qits", id.Command, pageURL} {
+	for _, must := range []string{id.Name, "qits", id.Command, wantLink} {
 		if !strings.Contains(desc, must) {
 			t.Fatalf("description missing required substring %q: %q", must, desc)
 		}
 	}
 	if strings.HasSuffix(desc, ".") {
-		t.Fatalf("page URL should not end with trailing punctuation: %q", desc)
+		t.Fatalf("page link should not end with trailing punctuation: %q", desc)
+	}
+
+	// Extreme secret name must stay <= 280 runes and never chop inside the Markdown link.
+	hugeName := "PROJECT_QITS_" + strings.Repeat("X", 240)
+	hugeID := secrets.SecretIdentity{
+		Name:        hugeName,
+		ShortName:   strings.Repeat("X", 240),
+		ProjectSlug: "qits",
+		Command:     "qits egress secrets set " + strings.Repeat("X", 240) + " --project qits",
+	}
+	hugeDesc := secrets.FormatIssueDescription(hugeID, secrets.ReasonRefused, longImpact, secrets.SecretsPageLink(hugeName), nil, time.Now().UTC())
+	if n := utf8.RuneCountInString(hugeDesc); n > secrets.MaxIssueDescriptionRunes {
+		t.Fatalf("huge description exceeded 280 runes (%d): %q", n, hugeDesc)
+	}
+	if strings.Contains(hugeDesc, "[Egress secrets](") && !strings.Contains(hugeDesc, secrets.SecretsPageLink(hugeName)) {
+		t.Fatalf("huge description chopped mid-link: %q", hugeDesc)
 	}
 }
 
@@ -245,11 +265,12 @@ func TestIssueLifecycleThresholdsExpiryAutoResolveAndZeroLeak(t *testing.T) {
 		t.Fatalf("unexpected issue: %+v", iss)
 	}
 	if !strings.Contains(iss.description, "qits egress secrets set GITHUB_BACKUP --project qits") ||
-		!strings.Contains(iss.description, "https://qits.example.test/system/egress/secrets#PROJECT_QITS_GITHUB_BACKUP") {
+		!strings.Contains(iss.description, "[Egress secrets](/system/egress/secrets#PROJECT_QITS_GITHUB_BACKUP)") {
 		t.Fatalf("description missing command or link: %q", iss.description)
 	}
 	if len(desk.comments) != 1 || !strings.Contains(desk.comments[0].body, "personal-access-tokens/new") ||
-		!strings.Contains(desk.comments[0].body, "**All repositories**") {
+		!strings.Contains(desk.comments[0].body, "**All repositories**") ||
+		!strings.Contains(desk.comments[0].body, "[Egress secrets](/system/egress/secrets#PROJECT_QITS_GITHUB_BACKUP)") {
 		t.Fatalf("unexpected first comment: %+v", desk.comments)
 	}
 

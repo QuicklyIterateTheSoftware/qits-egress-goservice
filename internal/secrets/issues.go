@@ -45,6 +45,11 @@ func SecretsPageURL(domain, secretName string) string {
 	return fmt.Sprintf("https://qits.%s/system/egress/secrets#%s", d, secretName)
 }
 
+// SecretsPageLink returns the relative Markdown link for viewing and replacing secretName.
+func SecretsPageLink(secretName string) string {
+	return fmt.Sprintf("[Egress secrets](/system/egress/secrets#%s)", secretName)
+}
+
 // FormatIssueTitle returns the concise ISSUE title for secretName and reasonKind.
 func FormatIssueTitle(secretName, reasonKind string, expiresAt *time.Time, now time.Time) string {
 	if reasonKind == ReasonExpiring {
@@ -61,13 +66,13 @@ func FormatIssueTitle(secretName, reasonKind string, expiresAt *time.Time, now t
 
 // FormatIssueDescription builds an ISSUE description strictly <= 280 runes containing:
 // the secret name (+ project when scoped), what stops working, the exact single-statement CLI
-// command, and the secrets page URL. Never truncates the command or URL; truncates only the
-// impact phrase when needed.
+// command, and the secrets page Markdown link. Never truncates the command or link; truncates
+// only the impact phrase when needed.
 func FormatIssueDescription(
 	id SecretIdentity,
 	reasonKind string,
 	impact string,
-	pageURL string,
+	pageLink string,
 	expiresAt *time.Time,
 	now time.Time,
 ) string {
@@ -95,7 +100,7 @@ func FormatIssueDescription(
 		}
 	}
 
-	suffix := fmt.Sprintf(" Replace: %s %s", id.Command, pageURL)
+	suffix := fmt.Sprintf(" Replace: %s %s", id.Command, pageLink)
 	headerRunes := utf8.RuneCountInString(header)
 	suffixRunes := utf8.RuneCountInString(suffix)
 
@@ -119,13 +124,20 @@ func FormatIssueDescription(
 		return out
 	}
 
-	// Extreme fallback (very long secret name + domain): shorten header while preserving
-	// secret name, command, and page URL verbatim.
-	compact := fmt.Sprintf("%s %s %s", id.Name, id.Command, pageURL)
+	// Extreme fallback (very long secret name): shorten header while preserving
+	// secret name, command, and Markdown link verbatim without chopping mid-link.
+	compact := fmt.Sprintf("%s %s %s", id.Name, id.Command, pageLink)
 	if utf8.RuneCountInString(compact) <= MaxIssueDescriptionRunes {
 		return compact
 	}
-	return truncateRunes(compact, MaxIssueDescriptionRunes)
+	cmdAndLink := fmt.Sprintf("%s %s", id.Command, pageLink)
+	if utf8.RuneCountInString(cmdAndLink) <= MaxIssueDescriptionRunes {
+		return cmdAndLink
+	}
+	if utf8.RuneCountInString(pageLink) <= MaxIssueDescriptionRunes {
+		return pageLink
+	}
+	return truncateRunes(fmt.Sprintf("%s %s", id.Name, id.Command), MaxIssueDescriptionRunes)
 }
 
 func truncateRunes(s string, max int) string {
@@ -168,7 +180,7 @@ func ImpactSummary(info TokenInfo, routes []*grants.CompiledRoute) string {
 
 // FormatIssueComment builds the first Markdown comment with the prefilled creation link,
 // GitHub's "All repositories" note when applicable, and the single-statement CLI command.
-func FormatIssueComment(info TokenInfo, command, pageURL string) string {
+func FormatIssueComment(info TokenInfo, command, pageLink string) string {
 	if info.CreateTokenURL == "" {
 		return ""
 	}
@@ -190,8 +202,8 @@ func FormatIssueComment(info TokenInfo, command, pageURL string) string {
 		fmt.Fprintf(&b, "\n%s\n", note)
 	}
 	fmt.Fprintf(&b, "\nStore it with:\n```sh\n%s\n```\n", command)
-	if pageURL != "" {
-		fmt.Fprintf(&b, "\nStatus & details: %s\n", pageURL)
+	if pageLink != "" {
+		fmt.Fprintf(&b, "\nStatus & details: %s\n", pageLink)
 	}
 	return strings.TrimSpace(b.String())
 }
@@ -418,7 +430,7 @@ func (m *Manager) reconcileSecret(
 
 		id := ResolveIdentity(name, routes)
 		info := MergeTokenMetadata(id, routes)
-		pageURL := SecretsPageURL(m.opts.Domain, name)
+		pageLink := SecretsPageLink(name)
 		impact := ImpactSummary(info, routes)
 
 		targetProject := m.opts.DefaultProject
@@ -426,7 +438,7 @@ func (m *Manager) reconcileSecret(
 			targetProject = id.ProjectSlug
 		}
 		title := FormatIssueTitle(name, reasonKind, st.ExpiresAt, now)
-		desc := FormatIssueDescription(id, reasonKind, impact, pageURL, st.ExpiresAt, now)
+		desc := FormatIssueDescription(id, reasonKind, impact, pageLink, st.ExpiresAt, now)
 
 		// Before calling CreateIssue, check qits-projects for an existing open issue with the
 		// exact same title so a prior lost commit is adopted instead of filing a duplicate.
@@ -458,7 +470,7 @@ func (m *Manager) reconcileSecret(
 			issue:       qid,
 			projectSlug: targetProject,
 			reasonKind:  reasonKind,
-			body:        FormatIssueComment(info, id.Command, pageURL),
+			body:        FormatIssueComment(info, id.Command, pageLink),
 			adopted:     adopted,
 		}
 		return nil
