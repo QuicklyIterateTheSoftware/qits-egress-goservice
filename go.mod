@@ -10,7 +10,7 @@ require (
 	golang.org/x/sync v0.23.0
 	qits.wohlben.eu/qits-certificates-golden-masters v0.20261225.61051
 	qits.wohlben.eu/qits-idp-golden-masters v0.20261228.175516
-	qits.wohlben.eu/qits-integrations-golib v0.20261229.203008
+	qits.wohlben.eu/qits-integrations-golib v0.20261230.93454
 	qits.wohlben.eu/qits-projects-goservice-golden-masters v0.20261230.13923
 )
 
