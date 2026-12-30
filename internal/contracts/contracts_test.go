@@ -27,10 +27,11 @@ import (
 	"qits.wohlben.eu/qits-egress-goservice/internal/testkit"
 	"qits.wohlben.eu/qits-egress-goservice/internal/tlsleaf"
 	idpgoldenmasters "qits.wohlben.eu/qits-idp-golden-masters"
-	projectsgoldenmasters "qits.wohlben.eu/qits-projects-goservice-golden-masters"
 	"qits.wohlben.eu/qits-integrations-golib/auth"
 	"qits.wohlben.eu/qits-integrations-golib/contracts"
 	"qits.wohlben.eu/qits-integrations-golib/tlscert"
+	"qits.wohlben.eu/qits-integrations-golib/trust"
+	projectsgoldenmasters "qits.wohlben.eu/qits-projects-goservice-golden-masters"
 )
 
 func TestMain(m *testing.M) {
@@ -163,7 +164,8 @@ func ownPacts(t *testing.T) []contracts.ConsumerPact {
 
 	// 3. qits-integrations-golib Certificates pact (tlscert.Holder)
 	certsLibPact := contracts.CertificatesPact(t, certificatesgoldenmasters.FS, contracts.CertificatesCalls{
-		Fetch: tlscert.PactFetch,
+		Fetch:         tlscert.PactFetch,
+		IssueWorkload: trust.PactIssueWorkload,
 	})
 
 	// 4. Service-owned Certificates pact (POST /certificates/api/leaves & GET /certificates/api/anchors)
