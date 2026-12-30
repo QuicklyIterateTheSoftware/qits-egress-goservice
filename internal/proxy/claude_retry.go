@@ -38,9 +38,9 @@ type claudeRetry struct {
 
 // newClaudeRetry returns the retry for a call that carries sent's access token, and the body to
 // send with the first attempt.
-func (p *EgressProxy) newClaudeRetry(method string, sent *claude.Held, headers http.Header, body io.Reader, contentLength int64) (*claudeRetry, io.Reader) {
+func (p *EgressProxy) newClaudeRetry(method string, protoMajor int, sent *claude.Held, headers http.Header, body io.Reader, contentLength int64) (*claudeRetry, io.Reader) {
 	creds := p.opts.ClaudeCreds
-	return p.newTokenRetry(method, sent.AccessToken, sent.RefreshToken, func(ctx context.Context, prev string) (string, string, bool) {
+	return p.newTokenRetry(method, protoMajor, sent.AccessToken, sent.RefreshToken, func(ctx context.Context, prev string) (string, string, bool) {
 		if creds == nil {
 			return "", "", false
 		}
@@ -52,9 +52,9 @@ func (p *EgressProxy) newClaudeRetry(method string, sent *claude.Held, headers h
 	}, headers, body, contentLength)
 }
 
-func (p *EgressProxy) newAgyRetry(method string, sentAccess, sentRefresh string, headers http.Header, body io.Reader, contentLength int64) (*claudeRetry, io.Reader) {
+func (p *EgressProxy) newAgyRetry(method string, protoMajor int, sentAccess, sentRefresh string, headers http.Header, body io.Reader, contentLength int64) (*claudeRetry, io.Reader) {
 	creds := p.opts.AgyCreds
-	return p.newTokenRetry(method, sentAccess, sentRefresh, func(ctx context.Context, prev string) (string, string, bool) {
+	return p.newTokenRetry(method, protoMajor, sentAccess, sentRefresh, func(ctx context.Context, prev string) (string, string, bool) {
 		if creds == nil {
 			return "", "", false
 		}
@@ -66,10 +66,16 @@ func (p *EgressProxy) newAgyRetry(method string, sentAccess, sentRefresh string,
 	}, headers, body, contentLength)
 }
 
-func (p *EgressProxy) newTokenRetry(method, sentAccess, sentRefresh string, renewer func(context.Context, string) (string, string, bool), headers http.Header, body io.Reader, contentLength int64) (*claudeRetry, io.Reader) {
+func (p *EgressProxy) newTokenRetry(method string, protoMajor int, sentAccess, sentRefresh string, renewer func(context.Context, string) (string, string, bool), headers http.Header, body io.Reader, contentLength int64) (*claudeRetry, io.Reader) {
 	r := &claudeRetry{renewer: renewer, sentAccess: sentAccess, sentRefresh: sentRefresh, headers: headers}
 	if contentLength == 0 || method == http.MethodGet || method == http.MethodHead {
 		r.bodyless = true
+		return r, body
+	}
+	// Unknown-length HTTP/2 requests (e.g. bidirectional gRPC streams) cannot be replayed
+	// and must not reserve replay buffer budget while open. Still return r so a 401 refreshes
+	// the held login for the caller's own retry.
+	if protoMajor >= 2 && contentLength < 0 {
 		return r, body
 	}
 	if r.body = keepBody(body, contentLength, &p.replayBudget); r.body == nil {

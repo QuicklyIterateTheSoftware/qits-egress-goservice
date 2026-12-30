@@ -86,6 +86,7 @@ type EgressProxy struct {
 	ordinaryFresh *http.Transport
 	stream        *http.Transport
 	streamFresh   *http.Transport
+	h2            *http.Transport
 	dialer        *net.Dialer
 
 	proxyPort        atomic.Int32
@@ -118,7 +119,7 @@ func New(opts Options) *EgressProxy {
 		Timeout:   5 * time.Second,
 		KeepAlive: 60 * time.Second,
 	}
-	makeTransport := func(keepAlive bool) *http.Transport {
+	makeTransport := func(keepAlive, http2 bool) *http.Transport {
 		t := &http.Transport{
 			DialContext:           dialer.DialContext,
 			DisableKeepAlives:     !keepAlive,
@@ -128,7 +129,7 @@ func New(opts Options) *EgressProxy {
 			IdleConnTimeout:       0, // matches Vert.x idleTimeout=0
 			ResponseHeaderTimeout: 0, // streaming responses may take minutes
 			ExpectContinueTimeout: 1 * time.Second,
-			ForceAttemptHTTP2:     false,
+			ForceAttemptHTTP2:     http2,
 		}
 		if opts.UpstreamTLS != nil {
 			t.TLSClientConfig = opts.UpstreamTLS.Clone()
@@ -140,10 +141,11 @@ func New(opts Options) *EgressProxy {
 		opts:          opts,
 		interception:  NewInterception(),
 		inFlight:      &InFlight{},
-		ordinary:      makeTransport(true),
-		ordinaryFresh: makeTransport(false),
-		stream:        makeTransport(true),
-		streamFresh:   makeTransport(false),
+		ordinary:      makeTransport(true, false),
+		ordinaryFresh: makeTransport(false, false),
+		stream:        makeTransport(true, false),
+		streamFresh:   makeTransport(false, false),
+		h2:            makeTransport(true, true),
 		dialer:        dialer,
 	}
 }
@@ -194,18 +196,17 @@ func (p *EgressProxy) Start(ctx context.Context) error {
 	}
 	p.interceptionPort.Store(int32(iRaw.Addr().(*net.TCPAddr).Port))
 
-	interceptTLS := tls.NewListener(iRaw, &tls.Config{
-		GetCertificate: func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
-			if p.opts.Leaves == nil {
-				return nil, errors.New("no leaf manager")
-			}
-			return p.opts.Leaves.GetCertificate(hello)
-		},
-		NextProtos: []string{"http/1.1"},
-	})
 	iSrv := &http.Server{
-		Handler:      http.HandlerFunc(p.handleIntercepted),
-		TLSNextProto: map[string]func(*http.Server, *tls.Conn, http.Handler){},
+		Handler: http.HandlerFunc(p.handleIntercepted),
+		TLSConfig: &tls.Config{
+			GetCertificate: func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
+				if p.opts.Leaves == nil {
+					return nil, errors.New("no leaf manager")
+				}
+				return p.opts.Leaves.GetCertificate(hello)
+			},
+			NextProtos: []string{"h2", "http/1.1"},
+		},
 	}
 
 	// 2. Plain HTTP/1.1 proxy listener (8081)
@@ -232,7 +233,7 @@ func (p *EgressProxy) Start(ctx context.Context) error {
 	p.mu.Unlock()
 
 	go func() {
-		if err := iSrv.Serve(interceptTLS); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		if err := iSrv.ServeTLS(iRaw, "", ""); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			p.opts.Log.Error("interception listener stopped", "error", err)
 		}
 	}()
@@ -370,6 +371,7 @@ func (p *EgressProxy) Close() {
 	p.ordinaryFresh.CloseIdleConnections()
 	p.stream.CloseIdleConnections()
 	p.streamFresh.CloseIdleConnections()
+	p.h2.CloseIdleConnections()
 }
 
 // callContext holds per-request authenticated context passed into route dispatchers.
@@ -899,6 +901,7 @@ func (p *EgressProxy) serveGrantedRoute(call *callContext, route *grants.Compile
 	outHeaders := call.r.Header.Clone()
 	StripCallerCredentials(outHeaders)
 	StripHopByHop(outHeaders)
+	preserveHTTP2TE(outHeaders, call.r)
 	outHeaders.Set(injectHeader, injectValue)
 	if scrubber != nil {
 		outHeaders.Set("Accept-Encoding", "identity")
@@ -1012,6 +1015,7 @@ func (p *EgressProxy) serveClaude(call *callContext, target *AbsoluteTarget) {
 	outHeaders := call.r.Header.Clone()
 	StripClaudeInbound(outHeaders)
 	StripHopByHop(outHeaders)
+	preserveHTTP2TE(outHeaders, call.r)
 	if injectedAccess != "" {
 		outHeaders.Set("Authorization", "Bearer "+injectedAccess)
 	}
@@ -1028,17 +1032,23 @@ func (p *EgressProxy) serveClaude(call *callContext, target *AbsoluteTarget) {
 
 	var retry *claudeRetry
 	if injectedAccess != "" {
-		retry, body = p.newClaudeRetry(call.r.Method, held, outHeaders, body, cl)
+		retry, body = p.newClaudeRetry(call.r.Method, call.r.ProtoMajor, held, outHeaders, body, cl)
 	}
 
 	var customTransport *http.Transport
 	if p.opts.ClaudeDialer != nil {
+		isH2 := call.r.ProtoMajor >= 2
 		customTransport = &http.Transport{
-			DisableKeepAlives: true,
+			DisableKeepAlives: !isH2,
+			ForceAttemptHTTP2: isH2,
 			DialTLSContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 				conn, tlsCfg, ok := p.opts.ClaudeDialer(ctx, target.Host, target.Port)
 				if !ok {
 					return nil, errors.New("claude test dialer declined")
+				}
+				if isH2 && tlsCfg != nil && len(tlsCfg.NextProtos) == 0 {
+					tlsCfg = tlsCfg.Clone()
+					tlsCfg.NextProtos = []string{"h2", "http/1.1"}
 				}
 				tc := tls.Client(conn, tlsCfg)
 				if err := tc.HandshakeContext(ctx); err != nil {
@@ -1150,6 +1160,7 @@ func (p *EgressProxy) serveAgy(call *callContext, target *AbsoluteTarget) {
 	outHeaders := call.r.Header.Clone()
 	StripClaudeInbound(outHeaders)
 	StripHopByHop(outHeaders)
+	preserveHTTP2TE(outHeaders, call.r)
 	if injectedAccess != "" {
 		outHeaders.Set("Authorization", "Bearer "+injectedAccess)
 	}
@@ -1166,17 +1177,23 @@ func (p *EgressProxy) serveAgy(call *callContext, target *AbsoluteTarget) {
 
 	var retry *claudeRetry
 	if injectedAccess != "" {
-		retry, body = p.newAgyRetry(call.r.Method, held.AccessToken, held.RefreshToken, outHeaders, body, cl)
+		retry, body = p.newAgyRetry(call.r.Method, call.r.ProtoMajor, held.AccessToken, held.RefreshToken, outHeaders, body, cl)
 	}
 
 	var customTransport *http.Transport
 	if p.opts.AgyDialer != nil {
+		isH2 := call.r.ProtoMajor >= 2
 		customTransport = &http.Transport{
-			DisableKeepAlives: true,
+			DisableKeepAlives: !isH2,
+			ForceAttemptHTTP2: isH2,
 			DialTLSContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 				conn, tlsCfg, ok := p.opts.AgyDialer(ctx, target.Host, target.Port)
 				if !ok {
 					return nil, errors.New("agy test dialer declined")
+				}
+				if isH2 && tlsCfg != nil && len(tlsCfg.NextProtos) == 0 {
+					tlsCfg = tlsCfg.Clone()
+					tlsCfg.NextProtos = []string{"h2", "http/1.1"}
 				}
 				tc := tls.Client(conn, tlsCfg)
 				if err := tc.HandshakeContext(ctx); err != nil {
@@ -1324,6 +1341,8 @@ func (p *EgressProxy) roundTripAndWrite(
 	if customTransport != nil {
 		primary = customTransport
 		defer customTransport.CloseIdleConnections()
+	} else if call.r.ProtoMajor >= 2 {
+		primary = p.h2
 	} else if IsStreamRequest(call.r) {
 		primary = p.stream
 		fresh = p.streamFresh
@@ -1343,8 +1362,14 @@ func (p *EgressProxy) roundTripAndWrite(
 		}
 		req.Host = hostHeader
 		req.Header = outHeaders.Clone()
-		if reqBody != nil && contentLength >= 0 {
-			req.ContentLength = contentLength
+		if reqBody != nil {
+			if contentLength >= 0 {
+				req.ContentLength = contentLength
+			} else {
+				// Explicit -1 tells http2.Transport to send HEADERS without END_STREAM
+				// and without peeking a byte from req.Body (required for bidi streams).
+				req.ContentLength = -1
+			}
 		}
 		return req, nil
 	}
@@ -1417,7 +1442,7 @@ func (p *EgressProxy) roundTripAndWrite(
 	}
 
 	hasBody := carriesBody(call.r.Method, resp.StatusCode)
-	if scrubber != nil && hasBody {
+	if hasBody && (scrubber != nil || len(resp.Trailer) > 0) {
 		respHeaders.Del("Content-Length")
 	}
 
@@ -1425,7 +1450,7 @@ func (p *EgressProxy) roundTripAndWrite(
 	call.w.WriteHeader(resp.StatusCode)
 
 	if hasBody {
-		// A long poll answers its headers long before the first byte of its body.
+		// A long poll or bidi stream answers its headers before the first byte of its body.
 		if flusher, ok := call.w.(http.Flusher); ok && resp.ContentLength < 0 {
 			flusher.Flush()
 		}
@@ -1433,6 +1458,12 @@ func (p *EgressProxy) roundTripAndWrite(
 			_, _ = ScrubCopy(call.w, resp.Body, scrubber)
 		} else {
 			_, _ = copyFlush(call.w, resp.Body)
+		}
+		// Forward HTTP/2 (and chunked HTTP/1.1) trailing headers such as Grpc-Status / Grpc-Message.
+		for k, vals := range resp.Trailer {
+			for _, v := range vals {
+				call.w.Header().Add(http.TrailerPrefix+k, scrubber.ScrubString(v))
+			}
 		}
 	}
 	call.exchange.Settle(resp.StatusCode)
@@ -1527,8 +1558,20 @@ func copyHeaders(dst, src http.Header) {
 	}
 }
 
+func preserveHTTP2TE(dst http.Header, r *http.Request) {
+	if r == nil || r.ProtoMajor < 2 {
+		return
+	}
+	for _, v := range r.Header.Values("TE") {
+		if strings.EqualFold(strings.TrimSpace(v), "trailers") {
+			dst.Set("TE", "trailers")
+			return
+		}
+	}
+}
+
 func drainAndWriteJSON(w http.ResponseWriter, r *http.Request, status int, body any) {
-	if r != nil && r.Body != nil {
+	if r != nil && r.Body != nil && r.ProtoMajor < 2 {
 		_, _ = io.Copy(io.Discard, io.LimitReader(r.Body, 1<<20))
 	}
 	raw, _ := json.Marshal(body)
