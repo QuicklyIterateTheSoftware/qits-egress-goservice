@@ -52,7 +52,7 @@ type Config struct {
 
 	// Grant table & platform routes
 	GrantTablePublisher string
-	// CredentialWriter is the service client that may write the model logins beside the target runner.
+	// CredentialWriter is the service client that may write the model logins.
 	CredentialWriter string
 	GrantsRefresh    time.Duration
 	PlatformOrigin   string

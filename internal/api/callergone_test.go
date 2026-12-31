@@ -60,7 +60,7 @@ func serveHangingUp(t *testing.T, leaves bool, method, path, bearer, body string
 // cancelled while the caller waits is one (qits-4800).
 func TestOnlyACallerWhoLeftIsNoError(t *testing.T) {
 	e := grantDoorStart(t)
-	runner := e.caller(t, "runner-1", "qits:target-runner")
+	writer := e.Idp.Mint(t, []string{"qits:system", "clients/dev-qits-workspaces"}, map[string]any{"sub": "dev-qits-workspaces"})
 	login := doorLogin("sk-a", "sk-r", doorMillis(doorComfortable))
 	build := func(pool *db.Pool, log *slog.Logger) http.Handler {
 		h := e.Handler
@@ -70,9 +70,9 @@ func TestOnlyACallerWhoLeftIsNoError(t *testing.T) {
 	for _, c := range []struct{ method, path, bearer, body, msg string }{
 		{"PUT", grantDoorPath, e.publisher, grantDoorTable(1), "failed to store grant table"},
 		{"GET", grantDoorPath, e.publisher, "", "failed to read grant table"},
-		{"PUT", doorCredentialPath + "?mode=adopt", runner, login, "failed to check held claude credential"},
-		{"PUT", doorCredentialPath + "?mode=replace", runner, login, "failed to store claude credential"},
-		{"GET", doorCredentialPath, runner, "", "failed to read claude credential"},
+		{"PUT", doorCredentialPath + "?mode=adopt", writer, login, "failed to check held claude credential"},
+		{"PUT", doorCredentialPath + "?mode=replace", writer, login, "failed to store claude credential"},
+		{"GET", doorCredentialPath, writer, "", "failed to read claude credential"},
 	} {
 		t.Run(c.method+" "+c.path, func(t *testing.T) {
 			for _, leaves := range []bool{true, false} {

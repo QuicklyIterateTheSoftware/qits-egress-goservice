@@ -6,7 +6,7 @@
       "name": "a claude credential is held",
       "slug": "a-claude-credential-is-held",
       "params": {
-        "authorization": "Bearer contract-qits-target-runner"
+        "authorization": "Bearer contract-qits-workspaces"
       },
       "dependsOn": [],
       "operations": [
@@ -148,7 +148,7 @@
       "name": "an agy credential is held",
       "slug": "an-agy-credential-is-held",
       "params": {
-        "authorization": "Bearer contract-qits-target-runner"
+        "authorization": "Bearer contract-qits-workspaces"
       },
       "dependsOn": [],
       "operations": [
@@ -245,7 +245,7 @@
       "name": "no agy credential is held",
       "slug": "no-agy-credential-is-held",
       "params": {
-        "authorization": "Bearer contract-qits-target-runner"
+        "authorization": "Bearer contract-qits-workspaces"
       },
       "dependsOn": [],
       "operations": [
@@ -294,7 +294,7 @@
       "name": "no claude credential is held",
       "slug": "no-claude-credential-is-held",
       "params": {
-        "authorization": "Bearer contract-qits-target-runner"
+        "authorization": "Bearer contract-qits-workspaces"
       },
       "dependsOn": [],
       "operations": [

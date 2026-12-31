@@ -398,7 +398,7 @@ func PutAgyCredential400(body Error) PutAgyCredentialAnswer {
 	return PutAgyCredentialAnswer{apicall.JSON(400, body)}
 }
 
-// PutAgyCredential403 answers 403. Neither the target runner nor the credential writer
+// PutAgyCredential403 answers 403. Not the credential writer
 func PutAgyCredential403(body Error) PutAgyCredentialAnswer {
 	return PutAgyCredentialAnswer{apicall.JSON(403, body)}
 }
@@ -521,7 +521,7 @@ func PutClaudeCredential400(body Error) PutClaudeCredentialAnswer {
 	return PutClaudeCredentialAnswer{apicall.JSON(400, body)}
 }
 
-// PutClaudeCredential403 answers 403. Neither the target runner nor the credential writer
+// PutClaudeCredential403 answers 403. Not the credential writer
 func PutClaudeCredential403(body Error) PutClaudeCredentialAnswer {
 	return PutClaudeCredentialAnswer{apicall.JSON(403, body)}
 }

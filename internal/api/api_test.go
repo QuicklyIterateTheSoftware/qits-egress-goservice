@@ -90,16 +90,16 @@ func TestClaudeCredentialDoor(t *testing.T) {
 	env := testkit.Start(t, testkit.Options{
 		ClaudeTokenURL: claudeSrv.URL + "/v1/oauth/token",
 	})
-	runnerTok := env.Idp.Mint(t, []string{"qits:target-runner"}, map[string]any{"sub": "runner-1"})
+	writerTok := env.Idp.Mint(t, []string{"qits:system", "clients/dev-qits-workspaces"}, map[string]any{"sub": "dev-qits-workspaces"})
 
 	// Empty state returns held: false, usable: false
-	res, body := env.Request(t, http.MethodGet, "/egress/api/claude-credential", runnerTok, "")
+	res, body := env.Request(t, http.MethodGet, "/egress/api/claude-credential", writerTok, "")
 	if res.StatusCode != http.StatusOK || !strings.Contains(body, `"held":false`) {
 		t.Fatalf("expected held:false status, got %d %s", res.StatusCode, body)
 	}
 
 	// Placeholder rejected -> 400
-	res, _ = env.Request(t, http.MethodPut, "/egress/api/claude-credential?mode=adopt", runnerTok,
+	res, _ = env.Request(t, http.MethodPut, "/egress/api/claude-credential?mode=adopt", writerTok,
 		`{"accessToken":"qits-egress-placeholder","refreshToken":"r1"}`)
 	if res.StatusCode != http.StatusBadRequest {
 		t.Fatalf("expected 400 for placeholder, got %d", res.StatusCode)
@@ -107,7 +107,7 @@ func TestClaudeCredentialDoor(t *testing.T) {
 
 	// Spent token with failing refresh -> 422
 	refreshStatus.Store(400)
-	res, body = env.Request(t, http.MethodPut, "/egress/api/claude-credential?mode=adopt", runnerTok,
+	res, body = env.Request(t, http.MethodPut, "/egress/api/claude-credential?mode=adopt", writerTok,
 		`{"accessToken":"secret-a","refreshToken":"secret-r","expiresAt":1000}`)
 	if res.StatusCode != http.StatusUnprocessableEntity || strings.Contains(body, "secret-a") || strings.Contains(body, "secret-r") {
 		t.Fatalf("expected 422 without leaking tokens, got %d %s", res.StatusCode, body)
@@ -115,15 +115,15 @@ func TestClaudeCredentialDoor(t *testing.T) {
 
 	// Spent token with succeeding refresh -> 204 and stored rotated pair
 	refreshStatus.Store(200)
-	res, _ = env.Request(t, http.MethodPut, "/egress/api/claude-credential?mode=adopt", runnerTok,
+	res, _ = env.Request(t, http.MethodPut, "/egress/api/claude-credential?mode=adopt", writerTok,
 		`{"accessToken":"secret-a","refreshToken":"secret-r","expiresAt":1000,"scopes":["user:inference"]}`)
 	if res.StatusCode != http.StatusNoContent {
 		t.Fatalf("expected 204 after unstored refresh, got %d", res.StatusCode)
 	}
 
 	// Now Go holds its own login; GET returns Go's status and never leaks tokens
-	res, body = env.Request(t, http.MethodGet, "/egress/api/claude-credential", runnerTok, "")
-	if res.StatusCode != http.StatusOK || !strings.Contains(body, "hand-over runner-1") {
+	res, body = env.Request(t, http.MethodGet, "/egress/api/claude-credential", writerTok, "")
+	if res.StatusCode != http.StatusOK || !strings.Contains(body, "hand-over dev-qits-workspaces") {
 		t.Fatalf("expected Go status, got %d %s", res.StatusCode, body)
 	}
 	for _, secret := range []string{"secret-a", "secret-r", "super-secret-rotated-access", "super-secret-rotated-refresh"} {
@@ -139,13 +139,13 @@ func TestClaudeCredentialDoor(t *testing.T) {
 		"refreshToken": "other-r",
 		"expiresAt":    farFuture,
 	})
-	res, _ = env.Request(t, http.MethodPut, "/egress/api/claude-credential?mode=adopt", runnerTok, string(payload))
+	res, _ = env.Request(t, http.MethodPut, "/egress/api/claude-credential?mode=adopt", writerTok, string(payload))
 	if res.StatusCode != http.StatusConflict {
 		t.Fatalf("expected 409 on second adopt, got %d", res.StatusCode)
 	}
 
 	// Replace -> 204
-	res, _ = env.Request(t, http.MethodPut, "/egress/api/claude-credential?mode=replace", runnerTok, string(payload))
+	res, _ = env.Request(t, http.MethodPut, "/egress/api/claude-credential?mode=replace", writerTok, string(payload))
 	if res.StatusCode != http.StatusNoContent {
 		t.Fatalf("expected 204 on replace, got %d", res.StatusCode)
 	}

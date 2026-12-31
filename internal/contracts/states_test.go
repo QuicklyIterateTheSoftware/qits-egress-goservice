@@ -76,9 +76,9 @@ func (s *states) publisherAuth() string {
 	return "Bearer " + tok
 }
 
-func (s *states) runnerAuth() string {
-	tok := s.env.Idp.Mint(s.t, []string{"qits:target-runner"}, map[string]any{
-		"sub": "contract-target-runner",
+func (s *states) writerAuth() string {
+	tok := s.env.Idp.Mint(s.t, []string{"qits:system", "clients/dev-qits-workspaces"}, map[string]any{
+		"sub": "dev-qits-workspaces",
 	})
 	return "Bearer " + tok
 }
@@ -312,23 +312,23 @@ func (s *states) handlers() map[string]func() stateResult {
 		stateClaudeHeld: func() stateResult {
 			s.seedClaudeCredential()
 			return stateResult{params: map[string]any{
-				"authorization": s.runnerAuth(),
+				"authorization": s.writerAuth(),
 			}}
 		},
 		stateNoClaudeHeld: func() stateResult {
 			return stateResult{params: map[string]any{
-				"authorization": s.runnerAuth(),
+				"authorization": s.writerAuth(),
 			}}
 		},
 		stateAgyHeld: func() stateResult {
 			s.seedAgyCredential()
 			return stateResult{params: map[string]any{
-				"authorization": s.runnerAuth(),
+				"authorization": s.writerAuth(),
 			}}
 		},
 		stateNoAgyHeld: func() stateResult {
 			return stateResult{params: map[string]any{
-				"authorization": s.runnerAuth(),
+				"authorization": s.writerAuth(),
 			}}
 		},
 		stateSecretsTracked: func() stateResult {

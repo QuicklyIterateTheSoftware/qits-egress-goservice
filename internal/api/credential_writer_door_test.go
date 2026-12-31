@@ -177,13 +177,13 @@ func eachWriterDoor(t *testing.T, test func(t *testing.T, e *writerEnv, d writer
 	}
 }
 
-// writerHold lets the runner store a login.
+// writerHold lets the credential writer store a login.
 func writerHold(t *testing.T, e *writerEnv, d writerDoor) writerRow {
 	t.Helper()
-	e.call(t, http.MethodPut, d.path+"?mode=adopt", e.runner, d.login(heldAccess, heldRefresh, doorMillis(doorComfortable)), http.StatusNoContent)
+	e.call(t, http.MethodPut, d.path+"?mode=adopt", e.writer, d.login(heldAccess, heldRefresh, doorMillis(doorComfortable)), http.StatusNoContent)
 	held := d.held(t, e)
-	if held.access != heldAccess || held.refresh != heldRefresh || held.source != "hand-over runner-1" {
-		t.Fatalf("the runner's login is not held as sent, source %q", held.source)
+	if held.access != heldAccess || held.refresh != heldRefresh || held.source != "hand-over "+writerSub {
+		t.Fatalf("the writer's login is not held as sent, source %q", held.source)
 	}
 	return held
 }
@@ -199,8 +199,8 @@ func writerUntouched(t *testing.T, e *writerEnv, d writerDoor, before writerRow,
 	}
 }
 
-// The credential writer and the target runner write in both modes; the source names who did.
-func TestCredentialDoorsTheWriterAndTheRunnerStoreALogin(t *testing.T) {
+// Only the credential writer writes in both modes; the source names it.
+func TestCredentialDoorsOnlyTheWriterStoresALogin(t *testing.T) {
 	eachWriterDoor(t, func(t *testing.T, e *writerEnv, d writerDoor) {
 		comfortable := doorMillis(doorComfortable)
 		stored := func(access, refresh, source string) {
@@ -220,13 +220,11 @@ func TestCredentialDoorsTheWriterAndTheRunnerStoreALogin(t *testing.T) {
 		e.call(t, http.MethodPut, d.path+"?mode=adopt", e.writer, d.login(heldAccess, heldRefresh, comfortable), http.StatusNoContent)
 		stored(heldAccess, heldRefresh, "hand-over "+writerSub)
 
-		for _, bearer := range []string{e.writer, e.runner} {
-			e.call(t, http.MethodPut, d.path+"?mode=adopt", bearer, d.login(sentAccess, sentRefresh, comfortable), http.StatusConflict)
-		}
+		e.call(t, http.MethodPut, d.path+"?mode=adopt", e.writer, d.login(sentAccess, sentRefresh, comfortable), http.StatusConflict)
 		stored(heldAccess, heldRefresh, "hand-over "+writerSub)
 
-		e.call(t, http.MethodPut, d.path+"?mode=replace", e.runner, d.login(sentAccess, sentRefresh, comfortable), http.StatusNoContent)
-		stored(sentAccess, sentRefresh, "sign-in runner-1")
+		e.call(t, http.MethodPut, d.path+"?mode=replace", e.writer, d.login(sentAccess, sentRefresh, comfortable), http.StatusNoContent)
+		stored(sentAccess, sentRefresh, "sign-in "+writerSub)
 
 		// A spent login is refreshed first, and the new pair stored.
 		e.call(t, http.MethodPut, d.path+"?mode=replace", e.writer, d.login(heldAccess, heldRefresh, doorAgo(time.Hour)), http.StatusNoContent)
@@ -252,6 +250,7 @@ func TestCredentialDoorsRefuseEveryOtherCaller(t *testing.T) {
 			"an agent":                             {"agent", []string{"qits:agent"}},
 			"an agent with the writer's name":      {writerSub, []string{"qits:agent", "clients/" + writerSub}},
 			"an admin":                             {"person", []string{"qits:admin"}},
+			"the target runner":                    {"runner-1", []string{"qits:target-runner"}},
 		} {
 			bearer := e.Idp.Mint(t, c.roles, map[string]any{"sub": c.sub})
 			for _, mode := range []string{"adopt", "replace"} {
@@ -277,6 +276,9 @@ func TestCredentialDoorsCheckTheWriterBehindTheGate(t *testing.T) {
 			h := grantDoorAs(api.New(api.Handler{Repo: e.Repo, CredentialWriter: configured}), c)
 			code, _ := grantDoorDo(t, h, http.MethodPut, d.path+"?mode=replace", login)
 			return code
+		}
+		if got := put(writerSub, "runner-1", "qits:target-runner"); got != http.StatusForbidden {
+			t.Errorf("the target runner: %d", got)
 		}
 		if got := put(writerSub, writerSub, "clients/"+writerSub, "qits:agent"); got != http.StatusForbidden {
 			t.Errorf("the writer without qits:system: %d", got)
@@ -321,10 +323,8 @@ func TestCredentialDoorsARefusedReplaceLeavesTheStoredLogin(t *testing.T) {
 			{"spent, and the token endpoint hangs up", "replace", d.login(sentAccess, sentRefresh, spent), 0, unprocessable},
 		} {
 			e.refresh.Store(c.endpoint)
-			for who, bearer := range map[string]string{"writer": e.writer, "runner": e.runner} {
-				e.call(t, http.MethodPut, d.path+"?mode="+c.mode, bearer, c.body, c.want)
-				writerUntouched(t, e, d, before, c.name+", sent by the "+who)
-			}
+			e.call(t, http.MethodPut, d.path+"?mode="+c.mode, e.writer, c.body, c.want)
+			writerUntouched(t, e, d, before, c.name+", sent by the writer")
 		}
 	})
 }
@@ -333,7 +333,7 @@ func TestCredentialDoorsARefusedReplaceLeavesTheStoredLogin(t *testing.T) {
 func TestCredentialDoorsAFailingStoreLeaksNoLogin(t *testing.T) {
 	eachWriterDoor(t, func(t *testing.T, e *writerEnv, d writerDoor) {
 		before := writerHold(t, e, d)
-		grantDoorExec(t, e.Pool, "alter table "+d.table+" add constraint writer_door check (source not like '%"+writerSub+"')")
+		grantDoorExec(t, e.Pool, "alter table "+d.table+" add constraint writer_door check (source not like 'sign-in %')")
 		e.call(t, http.MethodPut, d.path+"?mode=replace", e.writer, d.login(sentAccess, sentRefresh, doorMillis(doorComfortable)), http.StatusInternalServerError)
 		writerUntouched(t, e, d, before, "a failing store")
 		if log := e.log.String(); !strings.Contains(log, "failed to store "+d.name+" credential") || !strings.Contains(log, "writer_door") {

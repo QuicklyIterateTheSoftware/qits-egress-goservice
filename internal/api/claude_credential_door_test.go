@@ -89,7 +89,7 @@ func doorStart(t *testing.T) *doorEnv {
 	t.Helper()
 	c, url := doorClaudeServer(t)
 	e := &doorEnv{Env: testkit.Start(t, testkit.Options{ClaudeTokenURL: url}), claude: c}
-	e.runner = e.Idp.Mint(t, []string{"qits:target-runner"}, map[string]any{"sub": "runner-1"})
+	e.runner = e.Idp.Mint(t, []string{"qits:system", "clients/dev-qits-workspaces"}, map[string]any{"sub": "dev-qits-workspaces"})
 	t.Cleanup(func() {
 		for _, b := range e.bodies {
 			for _, secret := range []string{doorAccess, doorRefresh, "door-access", "door-refresh", doorRotatedAccess, doorRotatedRefresh} {
@@ -184,7 +184,7 @@ func TestClaudeCredentialDoorOnlyTheRunnerWrites(t *testing.T) {
 	if res, _ := e.get(t, ""); res.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("anonymous GET: %d", res.StatusCode)
 	}
-	for _, role := range []string{"qits:agent", "qits:system", "qits:admin", "qits:desk-admin"} {
+	for _, role := range []string{"qits:agent", "qits:system", "qits:admin", "qits:desk-admin", "qits:target-runner"} {
 		res, b := e.put(t, e.caller(t, "someone", role), "replace", doorLogin(doorAccess, doorRefresh, doorMillis(doorComfortable)))
 		doorExpect(t, res, b, http.StatusForbidden)
 	}
@@ -203,7 +203,7 @@ func TestClaudeCredentialDoorAdoptStoresWhenNothingIsHeldAndConflictsAfter(t *te
 	}
 	held := e.held(t)
 	if held.AccessToken != doorAccess || held.RefreshToken != doorRefresh || !held.ExpiresAt.Equal(time.UnixMilli(doorComfortable)) ||
-		held.Scopes != "user:inference user:profile" || held.Source != "hand-over runner-1" ||
+		held.Scopes != "user:inference user:profile" || held.Source != "hand-over dev-qits-workspaces" ||
 		*held.SubscriptionType != "max" || *held.RateLimitTier != "tier-x" {
 		t.Fatalf("unexpected held login: %+v", held)
 	}
@@ -229,7 +229,7 @@ func TestClaudeCredentialDoorReplaceAlwaysStores(t *testing.T) {
 	res, b = e.put(t, e.runner, "replace", doorLogin(doorAccess, doorRefresh, doorMillis(doorComfortable)))
 	doorExpect(t, res, b, http.StatusNoContent)
 	held := e.held(t)
-	if held.AccessToken != doorAccess || held.Source != "sign-in runner-1" || held.LastRefreshError != nil {
+	if held.AccessToken != doorAccess || held.Source != "sign-in dev-qits-workspaces" || held.LastRefreshError != nil {
 		t.Fatalf("replaced: %+v", held)
 	}
 	if e.ClaudeCreds.Current().RefreshToken != doorRefresh {
@@ -287,7 +287,7 @@ func TestClaudeCredentialDoorTheStatusIsReadByAgentsServicesAdminsAndTheRunner(t
 		want := map[string]any{
 			"held": true, "usable": true, "expiresAt": "2030-01-01T00:00:00Z",
 			"refreshExpiresAt": "2030-01-02T00:00:00Z", "subscriptionType": "max", "rateLimitTier": "tier-x",
-			"source": "hand-over runner-1", "lastRefreshError": nil, "lastRefreshAt": nil,
+			"source": "hand-over dev-qits-workspaces", "lastRefreshError": nil, "lastRefreshAt": nil,
 		}
 		for k, v := range want {
 			if status[k] != v {
@@ -325,7 +325,7 @@ func TestClaudeCredentialDoorAnExpiredHandOverIsRefreshedAndTheRotatedPairStored
 		t.Fatal("never the stale token: the rotated pair is stored")
 	}
 	if !held.ExpiresAt.After(time.Now().Add(7*time.Hour)) || held.Scopes != doorRotatedScopes ||
-		held.Source != "hand-over runner-1" || held.LastRefreshError != nil {
+		held.Source != "hand-over dev-qits-workspaces" || held.LastRefreshError != nil {
 		t.Fatalf("unexpected held login: %+v", held)
 	}
 	if cur := e.ClaudeCreds.Current(); cur == nil || cur.AccessToken != doorRotatedAccess || !e.ClaudeCreds.Usable() {
@@ -468,7 +468,7 @@ func TestClaudeCredentialDoorAdoptReplacesAHeldLoginThatCannotBeUsed(t *testing.
 	}
 	held := e.held(t)
 	if held.AccessToken != "sk-live-access" || held.RefreshToken != "sk-live-refresh" ||
-		held.Source != "hand-over runner-1" || held.LastRefreshError != nil || !e.ClaudeCreds.Usable() {
+		held.Source != "hand-over dev-qits-workspaces" || held.LastRefreshError != nil || !e.ClaudeCreds.Usable() {
 		t.Fatalf("the dead login is replaced: %+v", held)
 	}
 	if _, status := e.get(t, e.caller(t, "agent", "qits:agent")); status["held"] != true || status["usable"] != true {

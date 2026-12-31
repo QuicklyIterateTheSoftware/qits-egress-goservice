@@ -271,7 +271,7 @@ func grantDoorExec(t *testing.T, pool *db.Pool, stmts ...string) {
 
 func TestManagementDoorsAnswer500WhenTheStoreFails(t *testing.T) {
 	e := grantDoorStart(t)
-	runner := e.caller(t, "runner-1", "qits:target-runner")
+	writer := e.Idp.Mint(t, []string{"qits:system", "clients/dev-qits-workspaces"}, map[string]any{"sub": "dev-qits-workspaces"})
 	login := doorLogin("sk-a", "sk-r", doorMillis(doorComfortable))
 	grantDoorExec(t, e.Pool, "drop table egress_grant_table", "drop table egress_claude_credential")
 
@@ -280,9 +280,9 @@ func TestManagementDoorsAnswer500WhenTheStoreFails(t *testing.T) {
 	}{
 		{http.MethodPut, grantDoorPath, e.publisher, grantDoorTable(1), "could not store grant table"},
 		{http.MethodGet, grantDoorPath, e.publisher, "", "could not read grant table"},
-		{http.MethodPut, doorCredentialPath + "?mode=adopt", runner, login, "could not check claude credential"},
-		{http.MethodPut, doorCredentialPath + "?mode=replace", runner, login, "could not store claude credential"},
-		{http.MethodGet, doorCredentialPath, runner, "", "could not read claude credential"},
+		{http.MethodPut, doorCredentialPath + "?mode=adopt", writer, login, "could not check claude credential"},
+		{http.MethodPut, doorCredentialPath + "?mode=replace", writer, login, "could not store claude credential"},
+		{http.MethodGet, doorCredentialPath, writer, "", "could not read claude credential"},
 	} {
 		res, b := e.Request(t, c.method, c.path, c.bearer, c.body)
 		if res.StatusCode != http.StatusInternalServerError || !strings.Contains(b, c.want) {
@@ -293,12 +293,12 @@ func TestManagementDoorsAnswer500WhenTheStoreFails(t *testing.T) {
 
 func TestClaudeCredentialDoorAdoptThatLosesARaceConflicts(t *testing.T) {
 	e := grantDoorStart(t)
-	runner := e.caller(t, "runner-1", "qits:target-runner")
+	writer := e.Idp.Mint(t, []string{"qits:system", "clients/dev-qits-workspaces"}, map[string]any{"sub": "dev-qits-workspaces"})
 	// A row inserted between the check and the adopt: the insert is silently skipped.
 	grantDoorExec(t, e.Pool,
 		`create function door_skip() returns trigger language plpgsql as $$ begin return null; end $$`,
 		`create trigger door_skip before insert on egress_claude_credential for each row execute function door_skip()`)
-	res, b := e.Request(t, http.MethodPut, doorCredentialPath+"?mode=adopt", runner, doorLogin("sk-a", "sk-r", doorMillis(doorComfortable)))
+	res, b := e.Request(t, http.MethodPut, doorCredentialPath+"?mode=adopt", writer, doorLogin("sk-a", "sk-r", doorMillis(doorComfortable)))
 	if res.StatusCode != http.StatusConflict || !strings.Contains(b, `"held":true`) {
 		t.Fatalf("adopt that inserted nothing: %d %s", res.StatusCode, b)
 	}
@@ -306,7 +306,7 @@ func TestClaudeCredentialDoorAdoptThatLosesARaceConflicts(t *testing.T) {
 	// An insert that fails outright is a 500.
 	grantDoorExec(t, e.Pool,
 		`create or replace function door_skip() returns trigger language plpgsql as $$ begin raise exception 'refused by test'; end $$`)
-	res, b = e.Request(t, http.MethodPut, doorCredentialPath+"?mode=adopt", runner, doorLogin("sk-a", "sk-r", doorMillis(doorComfortable)))
+	res, b = e.Request(t, http.MethodPut, doorCredentialPath+"?mode=adopt", writer, doorLogin("sk-a", "sk-r", doorMillis(doorComfortable)))
 	if res.StatusCode != http.StatusInternalServerError || !strings.Contains(b, "could not store claude credential") {
 		t.Fatalf("adopt that failed: %d %s", res.StatusCode, b)
 	}
@@ -389,11 +389,11 @@ func TestManagementHandlerWithoutOptionalDependencies(t *testing.T) {
 
 func TestClaudeCredentialStatusWithoutScopesIsAnEmptyList(t *testing.T) {
 	e := grantDoorStart(t)
-	runner := e.caller(t, "runner-1", "qits:target-runner")
+	writer := e.Idp.Mint(t, []string{"qits:system", "clients/dev-qits-workspaces"}, map[string]any{"sub": "dev-qits-workspaces"})
 	body := `{"accessToken":"sk-a","refreshToken":"sk-r","expiresAt":` + jsonNum(doorComfortable) + `}`
-	res, b := e.Request(t, http.MethodPut, doorCredentialPath+"?mode=replace", runner, body)
+	res, b := e.Request(t, http.MethodPut, doorCredentialPath+"?mode=replace", writer, body)
 	grantDoorStatus(t, res, b, http.StatusNoContent)
-	res, b = e.Request(t, http.MethodGet, doorCredentialPath, runner, "")
+	res, b = e.Request(t, http.MethodGet, doorCredentialPath, writer, "")
 	grantDoorStatus(t, res, b, http.StatusOK)
 	if !strings.Contains(b, `"scopes":[]`) || !strings.Contains(b, `"subscriptionType":null`) || !strings.Contains(b, `"refreshExpiresAt":null`) {
 		t.Fatalf("status: %s", b)

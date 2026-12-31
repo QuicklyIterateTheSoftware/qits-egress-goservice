@@ -57,8 +57,8 @@ type Handler struct {
 	Validator   *auth.Validator
 	Probes      *health.Registry
 	Publisher   string // expected sub of qits-deployments client, e.g. "dev-qits-deployments"
-	// CredentialWriter is the sub of the one service client that may write the model logins
-	// beside the target runner, e.g. "dev-qits-workspaces-goservice". Empty admits none.
+	// CredentialWriter is the sub of the one service client that may write the model logins,
+	// e.g. "dev-qits-workspaces-goservice". Empty admits none.
 	CredentialWriter string
 	Environment      string
 	Log              *slog.Logger
@@ -98,10 +98,10 @@ var wire = apicall.Options{NoNewline: true}
 var roles = map[apicall.Operation][]string{
 	apigen.OpPutGrantTable:       {RoleSystem},
 	apigen.OpGetGrantTable:       {RoleSystem, RoleAdmin, RoleAdminAgent, RoleDeskAdmin, RoleAgent},
-	apigen.OpPutClaudeCredential: {RoleTargetRunner, RoleSystem},
+	apigen.OpPutClaudeCredential: {RoleSystem},
 	apigen.OpGetClaudeCredential: {RoleAgent, RoleSystem, RoleAdmin, RoleTargetRunner},
 	apigen.OpGetClaudeQuota:      {RoleSystem, RoleAdmin, RoleAdminAgent, RoleDeskAdmin, RoleAgent, RoleTargetRunner},
-	apigen.OpPutAgyCredential:    {RoleTargetRunner, RoleSystem},
+	apigen.OpPutAgyCredential:    {RoleSystem},
 	apigen.OpGetAgyCredential:    {RoleAgent, RoleSystem, RoleAdmin, RoleTargetRunner},
 	apigen.OpListEgressSecrets:   {RoleSystem, RoleAdmin, RoleAdminAgent, RoleDeskAdmin, RoleAgent},
 	apigen.OpTestEgressSecret:    {RoleAdmin, RoleAdminAgent, RoleSystem},
@@ -161,12 +161,12 @@ func isServiceClient(c *auth.Claims, sub string) bool {
 	return c != nil && sub != "" && c.Subject == sub && c.HasRole("clients/"+sub) && c.HasRole(RoleSystem)
 }
 
-// mayWriteCredentials says whether the caller may write a model login: the target runner or the
-// credential writer. auth.Validator.Middleware admits every qits:system client, so the handlers
-// ask this too. Without a Validator there are no claims, and nobody is refused.
+// mayWriteCredentials says whether the caller may write a model login: the credential writer
+// only. auth.Validator.Middleware admits every qits:system client, so the handlers ask this
+// too. Without a Validator there are no claims, and nobody is refused.
 func (h Handler) mayWriteCredentials(ctx context.Context) bool {
 	c := auth.ClaimsFrom(ctx)
-	return c == nil || c.HasRole(RoleTargetRunner) || h.isCredentialWriter(c)
+	return c == nil || h.isCredentialWriter(c)
 }
 
 func (h Handler) publisherPrincipal() string {
@@ -318,14 +318,14 @@ func (h Handler) GetGrantTable(ctx context.Context, _ apigen.GetGrantTableCall) 
 	return apigen.GetGrantTable200(out), nil
 }
 
-// PutClaudeCredential stores the Claude login the runner or the credential writer hands over,
+// PutClaudeCredential stores the Claude login the credential writer hands over,
 // refreshed first when it is about to expire.
 func (h Handler) PutClaudeCredential(ctx context.Context, call apigen.PutClaudeCredentialCall) (none apigen.PutClaudeCredentialAnswer, _ error) {
 	refuse := func(text string) (apigen.PutClaudeCredentialAnswer, error) {
 		return apigen.PutClaudeCredential400(apigen.Error{Error: text}), nil
 	}
 	if !h.mayWriteCredentials(ctx) {
-		return apigen.PutClaudeCredential403(apigen.Error{Error: "only the target runner and the credential writer write the claude credential"}), nil
+		return apigen.PutClaudeCredential403(apigen.Error{Error: "only the credential writer writes the claude credential"}), nil
 	}
 	mode, err := call.Mode()
 	if err != nil {
@@ -530,14 +530,14 @@ func (h Handler) GetClaudeQuota(ctx context.Context, call apigen.GetClaudeQuotaC
 	}), nil
 }
 
-// PutAgyCredential stores the Antigravity (AGY) login the runner or the credential
-// writer hands over, refreshed first when it is about to expire (qits-5265).
+// PutAgyCredential stores the Antigravity (AGY) login the credential writer hands over,
+// refreshed first when it is about to expire (qits-5265).
 func (h Handler) PutAgyCredential(ctx context.Context, call apigen.PutAgyCredentialCall) (none apigen.PutAgyCredentialAnswer, _ error) {
 	refuse := func(text string) (apigen.PutAgyCredentialAnswer, error) {
 		return apigen.PutAgyCredential400(apigen.Error{Error: text}), nil
 	}
 	if !h.mayWriteCredentials(ctx) {
-		return apigen.PutAgyCredential403(apigen.Error{Error: "only the target runner and the credential writer write the agy credential"}), nil
+		return apigen.PutAgyCredential403(apigen.Error{Error: "only the credential writer writes the agy credential"}), nil
 	}
 	mode, err := call.Mode()
 	if err != nil {
