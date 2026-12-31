@@ -24,6 +24,7 @@ type wsSpliceOptions struct {
 	DropCookies bool
 	Scrubber    *Scrubber
 	TLSConfig   *tls.Config
+	Dial        func(ctx context.Context) (net.Conn, error)
 	DialTimeout time.Duration
 	Audit       *AuditLine
 	Exchange    *Exchange
@@ -44,7 +45,11 @@ func serveWebSocketSplice(w http.ResponseWriter, r *http.Request, opts wsSpliceO
 
 	var upConn net.Conn
 	var err error
-	if opts.SSL {
+	if opts.Dial != nil {
+		dialCtx, cancel := context.WithTimeout(r.Context(), timeout)
+		upConn, err = opts.Dial(dialCtx)
+		cancel()
+	} else if opts.SSL {
 		tlsCfg := &tls.Config{
 			ServerName: opts.Host,
 			NextProtos: []string{"http/1.1"},

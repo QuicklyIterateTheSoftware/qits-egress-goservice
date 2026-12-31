@@ -997,6 +997,27 @@ func (p *EgressProxy) serveClaude(call *callContext, target *AbsoluteTarget) {
 		if target.Query != "" {
 			fullPath += "?" + target.Query
 		}
+		var wsDial func(ctx context.Context) (net.Conn, error)
+		if p.opts.ClaudeDialer != nil {
+			wsDial = func(ctx context.Context) (net.Conn, error) {
+				conn, tlsCfg, ok := p.opts.ClaudeDialer(ctx, target.Host, target.Port)
+				if !ok {
+					return nil, errors.New("claude test dialer declined")
+				}
+				if tlsCfg == nil {
+					tlsCfg = &tls.Config{ServerName: target.Host}
+				} else {
+					tlsCfg = tlsCfg.Clone()
+				}
+				tlsCfg.NextProtos = []string{"http/1.1"}
+				tc := tls.Client(conn, tlsCfg)
+				if err := tc.HandshakeContext(ctx); err != nil {
+					conn.Close()
+					return nil, err
+				}
+				return tc, nil
+			}
+		}
 		serveWebSocketSplice(call.w, call.r, wsSpliceOptions{
 			Host:        target.Host,
 			Port:        target.Port,
@@ -1007,6 +1028,7 @@ func (p *EgressProxy) serveClaude(call *callContext, target *AbsoluteTarget) {
 			DropCookies: dropCookies,
 			Scrubber:    scrubber,
 			TLSConfig:   p.opts.UpstreamTLS,
+			Dial:        wsDial,
 			Audit:       call.audit,
 			Exchange:    call.exchange,
 		})

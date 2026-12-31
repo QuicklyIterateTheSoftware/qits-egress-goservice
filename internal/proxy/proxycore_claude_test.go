@@ -2,6 +2,7 @@ package proxy_test
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/tls"
 	"fmt"
@@ -9,9 +10,13 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/coder/websocket"
 
 	"qits.wohlben.eu/qits-egress-goservice/internal/claude"
 	"qits.wohlben.eu/qits-egress-goservice/internal/store"
@@ -19,8 +24,7 @@ import (
 )
 
 // coreClaude wires the Claude hosts behind a test dialer: platform.claude.com reaches a TLS
-// upstream, api.anthropic.com a server that speaks no TLS, claude.ai is declined, and localhost
-// (port 443, where nothing listens) is dialled for real by the WebSocket path.
+// upstream, api.anthropic.com a server that speaks no TLS, and claude.ai/localhost are declined.
 func coreClaude(t *testing.T, creds *claude.Credentials) (*coreRig, *coreUpstream) {
 	t.Helper()
 	up := coreNewUpstream(t, true, nil)
@@ -28,7 +32,7 @@ func coreClaude(t *testing.T, creds *claude.Credentials) (*coreRig, *coreUpstrea
 	dialer := func(ctx context.Context, host string, _ int) (net.Conn, *tls.Config, bool) {
 		addr := up.Listener.Addr().String()
 		switch host {
-		case "claude.ai":
+		case "claude.ai", "localhost":
 			return nil, nil, false
 		case "api.anthropic.com":
 			addr = plain.Listener.Addr().String()
@@ -179,5 +183,239 @@ func TestCoreClaudeWebSocketWithAHeldLogin(t *testing.T) {
 	}
 	if l := rig.auditLine(t); !strings.Contains(l, "decision=ALLOW") || !strings.Contains(l, " reason=websocket") {
 		t.Fatalf("audit %q", l)
+	}
+}
+
+// Claude Code /voice dictation connects via CONNECT api.anthropic.com:443 to
+// /api/ws/speech_to_text/voice_stream: egress must inject the held OAuth Bearer token in place
+// of the placeholder, strip X-Qits-* headers, strip Set-Cookie and scrub leaked secrets from the
+// 101 response headers, and splice binary PCM and JSON text frames bidirectionally.
+func TestCoreClaudeVoiceStreamWebSocket(t *testing.T) {
+	const (
+		realAccess = "real-claude-voice-oauth-token"
+		voicePath  = "/api/ws/speech_to_text/voice_stream"
+		voiceQuery = "encoding=linear16&sample_rate=16000&channels=1&endpointing_ms=300&utterance_end_ms=1000&language=en&use_conversation_engine=true"
+	)
+
+	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
+	repo := store.NewRepository(testkit.Database(t))
+	creds := claude.NewCredentials(claude.Options{
+		Repo:          repo,
+		Endpoint:      &claude.TokenEndpoint{URL: "http://127.0.0.1:1/unused", ClientID: "c", Timeout: time.Second},
+		RefreshCheck:  time.Hour,
+		RefreshMargin: time.Minute,
+		RereadEvery:   time.Hour,
+		Log:           quiet,
+	})
+	if err := repo.ReplaceClaudeCredential(context.Background(), store.ClaudeLogin{
+		AccessToken: realAccess, RefreshToken: "held-voice-refresh", ExpiresAt: time.Now().Add(24 * time.Hour),
+		Scopes: "user:inference", Source: "voice ws test",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := creds.Reload(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	wantPCM := bytes.Repeat([]byte{0x10, 0x20, 0x30, 0x40}, 800) // 3200 bytes (100 ms at 16 kHz S16_LE mono)
+	type upstreamSeen struct {
+		uri     string
+		headers http.Header
+		pcm     []byte
+		closeTx string
+		err     error
+	}
+	seenCh := make(chan upstreamSeen, 1)
+
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen := upstreamSeen{
+			uri:     r.URL.RequestURI(),
+			headers: r.Header.Clone(),
+		}
+		// Include a leaked secret and Set-Cookie in 101 headers to verify egress scrubbing.
+		w.Header().Set("X-Debug-Echo", "leak="+realAccess)
+		w.Header().Add("Set-Cookie", "anthropic_sid=sensitive")
+		c, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			seen.err = fmt.Errorf("accept: %w", err)
+			seenCh <- seen
+			return
+		}
+		defer c.CloseNow()
+
+		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+		defer cancel()
+
+		typ, pcm, err := c.Read(ctx)
+		if err != nil {
+			seen.err = fmt.Errorf("read pcm: %w", err)
+			seenCh <- seen
+			return
+		}
+		if typ != websocket.MessageBinary {
+			seen.err = fmt.Errorf("expected binary PCM frame, got %v", typ)
+			seenCh <- seen
+			return
+		}
+		seen.pcm = pcm
+
+		if err := c.Write(ctx, websocket.MessageText, []byte(`{"type":"transcript","text":"hello voice"}`)); err != nil {
+			seen.err = fmt.Errorf("write transcript: %w", err)
+			seenCh <- seen
+			return
+		}
+
+		typ, closeMsg, err := c.Read(ctx)
+		if err != nil {
+			seen.err = fmt.Errorf("read close stream: %w", err)
+			seenCh <- seen
+			return
+		}
+		if typ != websocket.MessageText {
+			seen.err = fmt.Errorf("expected text CloseStream frame, got %v", typ)
+			seenCh <- seen
+			return
+		}
+		seen.closeTx = string(closeMsg)
+
+		if err := c.Write(ctx, websocket.MessageText, []byte(`{"type":"final","text":"hello voice"}`)); err != nil {
+			seen.err = fmt.Errorf("write final: %w", err)
+			seenCh <- seen
+			return
+		}
+		_ = c.Close(websocket.StatusNormalClosure, "done")
+		seenCh <- seen
+	}))
+	defer upstream.Close()
+
+	upAddr := upstream.Listener.Addr().String()
+	rig := coreStart(t, coreRigOptions{
+		claudeHosts: []string{"api.anthropic.com"},
+		claudeCreds: creds,
+		claudeDialer: func(ctx context.Context, host string, port int) (net.Conn, *tls.Config, bool) {
+			if host != "api.anthropic.com" || port != 443 {
+				return nil, nil, false
+			}
+			c, err := (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, "tcp", upAddr)
+			if err != nil {
+				return nil, nil, false
+			}
+			return c, &tls.Config{InsecureSkipVerify: true}, true
+		},
+	})
+
+	tok := rig.agentToken(t, "agent-voice", "p1")
+	proxyURL := &url.URL{
+		Scheme: "http",
+		User:   url.UserPassword("qits", tok),
+		Host:   rig.proxyAddr(),
+	}
+	httpClient := &http.Client{
+		Transport: &http.Transport{
+			Proxy: http.ProxyURL(proxyURL),
+			TLSClientConfig: &tls.Config{
+				RootCAs:    rig.ca.Pool,
+				NextProtos: []string{"http/1.1"},
+			},
+		},
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	reqHdr := http.Header{}
+	reqHdr.Set("Authorization", "Bearer "+claude.Placeholder)
+	reqHdr.Set("X-Qits-Internal", "must-be-stripped")
+
+	wsURL := "wss://api.anthropic.com" + voicePath + "?" + voiceQuery
+	wsConn, resp, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+		HTTPClient: httpClient,
+		HTTPHeader: reqHdr,
+	})
+	if err != nil {
+		t.Fatalf("websocket.Dial through egress: %v", err)
+	}
+	defer wsConn.CloseNow()
+
+	if resp == nil || resp.StatusCode != http.StatusSwitchingProtocols {
+		t.Fatalf("expected 101 Switching Protocols, got resp=%v", resp)
+	}
+	if sc := resp.Header.Get("Set-Cookie"); sc != "" {
+		t.Fatalf("expected Set-Cookie stripped from 101 response, got %q", sc)
+	}
+	if echo := resp.Header.Get("X-Debug-Echo"); strings.Contains(echo, realAccess) {
+		t.Fatalf("expected real access token scrubbed from 101 header, got %q", echo)
+	}
+
+	// Send binary PCM chunk and expect JSON transcript response.
+	if err := wsConn.Write(ctx, websocket.MessageBinary, wantPCM); err != nil {
+		t.Fatalf("write binary PCM: %v", err)
+	}
+	typ, msg, err := wsConn.Read(ctx)
+	if err != nil {
+		t.Fatalf("read transcript: %v", err)
+	}
+	if typ != websocket.MessageText || string(msg) != `{"type":"transcript","text":"hello voice"}` {
+		t.Fatalf("unexpected transcript frame: type=%v body=%q", typ, string(msg))
+	}
+
+	// Send CloseStream JSON text frame and expect final response.
+	if err := wsConn.Write(ctx, websocket.MessageText, []byte(`{"type":"CloseStream"}`)); err != nil {
+		t.Fatalf("write CloseStream: %v", err)
+	}
+	typ, finalMsg, err := wsConn.Read(ctx)
+	if err != nil {
+		t.Fatalf("read final: %v", err)
+	}
+	if typ != websocket.MessageText || string(finalMsg) != `{"type":"final","text":"hello voice"}` {
+		t.Fatalf("unexpected final frame: type=%v body=%q", typ, string(finalMsg))
+	}
+	_ = wsConn.Close(websocket.StatusNormalClosure, "")
+
+	select {
+	case seen := <-seenCh:
+		if seen.err != nil {
+			t.Fatalf("upstream error: %v", seen.err)
+		}
+		if seen.uri != voicePath+"?"+voiceQuery {
+			t.Fatalf("upstream URI=%q, want %q", seen.uri, voicePath+"?"+voiceQuery)
+		}
+		if got := seen.headers.Get("Authorization"); got != "Bearer "+realAccess {
+			t.Fatalf("upstream Authorization=%q, want Bearer %s", got, realAccess)
+		}
+		if got := seen.headers.Get("X-Qits-Internal"); got != "" {
+			t.Fatalf("expected upstream X-Qits-Internal stripped, got %q", got)
+		}
+		if !strings.EqualFold(seen.headers.Get("Upgrade"), "websocket") {
+			t.Fatalf("expected Upgrade: websocket, got %q", seen.headers.Get("Upgrade"))
+		}
+		if !bytes.Equal(seen.pcm, wantPCM) {
+			t.Fatalf("upstream PCM mismatch: got %d bytes, want %d bytes", len(seen.pcm), len(wantPCM))
+		}
+		if seen.closeTx != `{"type":"CloseStream"}` {
+			t.Fatalf("upstream CloseStream=%q", seen.closeTx)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for upstream WebSocket handler")
+	}
+
+	wsAudit := rig.auditUntil(t, func(l string) bool {
+		return strings.Contains(l, "path="+voicePath+" ")
+	})
+	for _, want := range []string{
+		"decision=ALLOW",
+		"principal=agent:agent-voice",
+		"route=claude",
+		"target=api.anthropic.com",
+		"status=101",
+		"reason=websocket",
+		"tls=intercepted",
+	} {
+		if !strings.Contains(wsAudit, want) {
+			t.Fatalf("voice WS audit line %q missing %q", wsAudit, want)
+		}
+	}
+	if strings.Contains(wsAudit, realAccess) {
+		t.Fatalf("voice WS audit line leaked access token: %q", wsAudit)
 	}
 }
