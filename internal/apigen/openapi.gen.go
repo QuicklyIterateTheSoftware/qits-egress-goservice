@@ -779,8 +779,8 @@ var OpOpenForward = apicall.Operation{ID: "openForward", Pattern: "GET /egress/a
 // AgyCredentialResourceEndpoints are the operations of the tag Agy Credential Resource.
 type AgyCredentialResourceEndpoints interface {
 	// PutAgyCredential answers PUT /egress/api/agy-credential.
-	// Hand the Antigravity login over (adopt) or replace it after a sign-in (the target runner
-	// and the credential writer only)
+	// Hand the Antigravity login over (adopt) or replace it after a sign-in (the credential
+	// writer only)
 	PutAgyCredential(ctx context.Context, call PutAgyCredentialCall) (PutAgyCredentialAnswer, error)
 	// GetAgyCredential answers GET /egress/api/agy-credential.
 	// Whether an Antigravity login is held, and its state — never a token
@@ -803,8 +803,8 @@ func RegisterAgyCredentialResource(mux apicall.Mux, h AgyCredentialResourceEndpo
 // ClaudeCredentialResourceEndpoints are the operations of the tag Claude Credential Resource.
 type ClaudeCredentialResourceEndpoints interface {
 	// PutClaudeCredential answers PUT /egress/api/claude-credential.
-	// Hand the Claude login over (adopt) or replace it after a sign-in (the target runner and the
-	// credential writer only)
+	// Hand the Claude login over (adopt) or replace it after a sign-in (the credential writer
+	// only)
 	PutClaudeCredential(ctx context.Context, call PutClaudeCredentialCall) (PutClaudeCredentialAnswer, error)
 	// GetClaudeCredential answers GET /egress/api/claude-credential.
 	// Whether a Claude login is held, and its state — never a token
