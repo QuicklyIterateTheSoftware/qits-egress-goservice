@@ -120,6 +120,49 @@ type CredentialHeld struct {
 	Held bool `json:"held"`
 }
 
+// EgressSecretDtoKind is the document's schema.
+type EgressSecretDtoKind struct{ isEgressSecretDtoKind string }
+
+// The values of EgressSecretDtoKind. There are no others: the zero EgressSecretDtoKind is no value, and is not written.
+var (
+	EgressSecretDtoKindGrantSecret       = EgressSecretDtoKind{"GRANT_SECRET"}
+	EgressSecretDtoKindOauthClientSecret = EgressSecretDtoKind{"OAUTH_CLIENT_SECRET"}
+	EgressSecretDtoKindHarnessOauth      = EgressSecretDtoKind{"HARNESS_OAUTH"}
+)
+
+// ParseEgressSecretDtoKind is the EgressSecretDtoKind that s names, or an *apicall.EnumError.
+func ParseEgressSecretDtoKind(s string) (EgressSecretDtoKind, error) {
+	switch s {
+	case "GRANT_SECRET":
+		return EgressSecretDtoKindGrantSecret, nil
+	case "OAUTH_CLIENT_SECRET":
+		return EgressSecretDtoKindOauthClientSecret, nil
+	case "HARNESS_OAUTH":
+		return EgressSecretDtoKindHarnessOauth, nil
+	}
+	return EgressSecretDtoKind{}, &apicall.EnumError{Enum: "EgressSecretDtoKind", Value: s}
+}
+
+// String is the value as the document writes it, "" for the zero EgressSecretDtoKind.
+func (e EgressSecretDtoKind) String() string { return e.isEgressSecretDtoKind }
+
+// IsZero reports whether e is no value.
+func (e EgressSecretDtoKind) IsZero() bool { return e == EgressSecretDtoKind{} }
+
+// MarshalText refuses the zero EgressSecretDtoKind.
+func (e EgressSecretDtoKind) MarshalText() ([]byte, error) {
+	if e.IsZero() {
+		return nil, &apicall.EnumError{Enum: "EgressSecretDtoKind"}
+	}
+	return []byte(e.isEgressSecretDtoKind), nil
+}
+
+// UnmarshalText refuses a value the document lacks.
+func (e *EgressSecretDtoKind) UnmarshalText(text []byte) (err error) {
+	*e, err = ParseEgressSecretDtoKind(string(text))
+	return err
+}
+
 // EgressSecretDtoStatus is the document's schema.
 type EgressSecretDtoStatus struct{ isEgressSecretDtoStatus string }
 
@@ -169,35 +212,47 @@ func (e *EgressSecretDtoStatus) UnmarshalText(text []byte) (err error) {
 	return err
 }
 
-// EgressSecretDto: State and replacement metadata of one declared egress secret — never
-// carries a secret value or hash.
+// EgressSecretDto: State and replacement metadata of one egress secret — never carries a
+// secret value, token, client secret, or hash.
 type EgressSecretDto struct {
-	Name            string                 `json:"name"`
-	ShortName       string                 `json:"shortName"`
-	ProjectSlug     *string                `json:"projectSlug"`
-	SettingKey      string                 `json:"settingKey"`
-	Command         string                 `json:"command"`
-	Configured      bool                   `json:"configured"`
-	Status          EgressSecretDtoStatus  `json:"status"`
-	Consecutive401  int32                  `json:"consecutive401"`
-	First401At      *time.Time             `json:"first401At"`
-	Last401At       *time.Time             `json:"last401At"`
-	LastAcceptedAt  *time.Time             `json:"lastAcceptedAt"`
-	ExpiresAt       *time.Time             `json:"expiresAt"`
-	LastProbeAt     *time.Time             `json:"lastProbeAt"`
-	LastProbeStatus *int32                 `json:"lastProbeStatus"`
-	OpenIssue       *string                `json:"openIssue"`
-	Routes          []EgressSecretRouteDto `json:"routes"`
-	Provider        *string                `json:"provider"`
-	Description     *string                `json:"description"`
-	CreateTokenURL  *string                `json:"createTokenUrl"`
-	CreateTokenNote *string                `json:"createTokenNote"`
-	Permissions     []string               `json:"permissions"`
+	Name             string                 `json:"name"`
+	ShortName        string                 `json:"shortName"`
+	Kind             EgressSecretDtoKind    `json:"kind"`
+	Testable         bool                   `json:"testable"`
+	ProjectSlug      *string                `json:"projectSlug"`
+	SettingKey       string                 `json:"settingKey"`
+	Command          string                 `json:"command"`
+	ManagePath       *string                `json:"managePath"`
+	Configured       bool                   `json:"configured"`
+	Status           EgressSecretDtoStatus  `json:"status"`
+	Consecutive401   int32                  `json:"consecutive401"`
+	First401At       *time.Time             `json:"first401At"`
+	Last401At        *time.Time             `json:"last401At"`
+	LastAcceptedAt   *time.Time             `json:"lastAcceptedAt"`
+	ExpiresAt        *time.Time             `json:"expiresAt"`
+	RefreshExpiresAt *time.Time             `json:"refreshExpiresAt"`
+	LastRefreshAt    *time.Time             `json:"lastRefreshAt"`
+	LastRefreshError *string                `json:"lastRefreshError"`
+	LastProbeAt      *time.Time             `json:"lastProbeAt"`
+	LastProbeStatus  *int32                 `json:"lastProbeStatus"`
+	OpenIssue        *string                `json:"openIssue"`
+	AccountLabel     *string                `json:"accountLabel"`
+	Routes           []EgressSecretRouteDto `json:"routes"`
+	Hosts            []string               `json:"hosts"`
+	Provider         *string                `json:"provider"`
+	Description      *string                `json:"description"`
+	CreateTokenURL   *string                `json:"createTokenUrl"`
+	CreateTokenNote  *string                `json:"createTokenNote"`
+	Permissions      []string               `json:"permissions"`
 }
 
 // EgressSecretList is the document's schema.
 type EgressSecretList struct {
+	// Grant-declared egress secrets (GRANT_SECRET only, preserved for backward compatibility).
 	Secrets []EgressSecretDto `json:"secrets"`
+	// Complete unified inventory of every secret held by qits-egress (GRANT_SECRET,
+	// OAUTH_CLIENT_SECRET, HARNESS_OAUTH).
+	Inventory []EgressSecretDto `json:"inventory"`
 }
 
 // EgressSecretRouteDto is the document's schema.
@@ -857,8 +912,8 @@ func RegisterGrantTableResource(mux apicall.Mux, h GrantTableResourceEndpoints, 
 // EgressSecretsResourceEndpoints are the operations of the tag Egress Secrets Resource.
 type EgressSecretsResourceEndpoints interface {
 	// ListEgressSecrets answers GET /egress/api/secrets.
-	// List declared egress secrets, their health state, open issue, and replacement metadata —
-	// never a secret value
+	// List every secret held by qits-egress, its health state, open issue, and replacement
+	// metadata — never a secret value
 	ListEgressSecrets(ctx context.Context, call ListEgressSecretsCall) (ListEgressSecretsAnswer, error)
 	// TestEgressSecret answers POST /egress/api/secrets/{secret}/test.
 	// Probe an adopted egress secret's target with a candidate value or the stored secret (admins

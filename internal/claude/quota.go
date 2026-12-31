@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"golang.org/x/sync/singleflight"
+
+	"qits.wohlben.eu/qits-egress-goservice/internal/secretreg"
 )
 
 const (
@@ -50,7 +52,7 @@ type QuotaSnapshot struct {
 
 // QuotaOptions configures QuotaTracker.
 type QuotaOptions struct {
-	Creds     *Credentials
+	Creds     secretreg.Handle[*Credentials]
 	UsageURL  string
 	Transport http.RoundTripper
 	Timeout   time.Duration
@@ -62,7 +64,7 @@ type QuotaOptions struct {
 // responses and supports on-demand refresh via GET /api/oauth/usage using the held OAuth token
 // (qits-6026).
 type QuotaTracker struct {
-	creds    *Credentials
+	creds    secretreg.Handle[*Credentials]
 	usageURL string
 	timeout  time.Duration
 	now      func() time.Time
@@ -196,13 +198,14 @@ func (t *QuotaTracker) refreshOnce(ctx context.Context) QuotaSnapshot {
 	rt := t.transport
 	t.mu.Unlock()
 
-	if t.creds == nil {
+	creds, ok := t.creds.Get()
+	if !ok || creds == nil {
 		msg := "no claude credential manager configured"
 		t.mu.Lock()
 		defer t.mu.Unlock()
 		return t.snapshotLocked(&msg)
 	}
-	held := t.creds.Current()
+	held := creds.Current()
 	if held == nil || !held.UsableAt(now) {
 		msg := "no usable claude credential held"
 		t.mu.Lock()
@@ -217,7 +220,7 @@ func (t *QuotaTracker) refreshOnce(ctx context.Context) QuotaSnapshot {
 
 	limits, status, retryAfter, err := t.fetchUsage(ctx, client, held.AccessToken)
 	if err == nil && status == http.StatusUnauthorized {
-		if renewed := t.creds.Renewed(ctx, held.AccessToken); renewed != nil && renewed.AccessToken != "" {
+		if renewed := creds.Renewed(ctx, held.AccessToken); renewed != nil && renewed.AccessToken != "" {
 			limits, status, retryAfter, err = t.fetchUsage(ctx, client, renewed.AccessToken)
 		}
 	}

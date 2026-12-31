@@ -20,6 +20,7 @@ import (
 	"qits.wohlben.eu/qits-egress-goservice/internal/apigen"
 	"qits.wohlben.eu/qits-egress-goservice/internal/claude"
 	"qits.wohlben.eu/qits-egress-goservice/internal/grants"
+	"qits.wohlben.eu/qits-egress-goservice/internal/secretreg"
 	"qits.wohlben.eu/qits-egress-goservice/internal/secrets"
 	"qits.wohlben.eu/qits-egress-goservice/internal/store"
 	"qits.wohlben.eu/qits-integrations-golib/apicall"
@@ -47,16 +48,17 @@ const (
 
 // Handler holds dependencies for the management HTTP API.
 type Handler struct {
-	Repo         *store.Repository
-	Grants       *grants.Index
-	ClaudeCreds  *claude.Credentials
-	ClaudeQuotas *claude.QuotaTracker
-	AgyCreds     *agy.Credentials
-	Secrets     *secrets.Manager
-	ForwardDoor http.Handler
-	Validator   *auth.Validator
-	Probes      *health.Registry
-	Publisher   string // expected sub of qits-deployments client, e.g. "dev-qits-deployments"
+	Repo           *store.Repository
+	Grants         *grants.Index
+	ClaudeCreds    *claude.Credentials
+	ClaudeQuotas   *claude.QuotaTracker
+	AgyCreds       *agy.Credentials
+	Secrets        *secrets.Manager
+	SecretRegistry *secretreg.Registry
+	ForwardDoor    http.Handler
+	Validator      *auth.Validator
+	Probes         *health.Registry
+	Publisher      string // expected sub of qits-deployments client, e.g. "dev-qits-deployments"
 	// CredentialWriter is the sub of the one service client that may write the model logins,
 	// e.g. "dev-qits-workspaces-goservice". Empty admits none.
 	CredentialWriter string
@@ -672,64 +674,103 @@ func (h Handler) GetAgyCredential(ctx context.Context, _ apigen.GetAgyCredential
 	}), nil
 }
 
-// ListEgressSecrets returns declared egress secrets and their health/issue metadata — never a secret value or hash.
+// ListEgressSecrets returns declared egress secrets (secrets[], grant-only for backward
+// compatibility) and the unified inventory (inventory[], all registered SecretProviders)
+// with their health/issue metadata — never a secret value, token, client secret, or hash.
 func (h Handler) ListEgressSecrets(ctx context.Context, call apigen.ListEgressSecretsCall) (none apigen.ListEgressSecretsAnswer, _ error) {
-	if h.Secrets == nil {
-		return apigen.ListEgressSecrets200(apigen.EgressSecretList{Secrets: []apigen.EgressSecretDto{}}), nil
+	var entries []secretreg.Entry
+	var err error
+	switch {
+	case h.SecretRegistry != nil:
+		entries, err = h.SecretRegistry.Inventory(ctx, call.Project())
+	case h.Secrets != nil:
+		entries, err = h.Secrets.Inventory(ctx, call.Project())
+	default:
+		return apigen.ListEgressSecrets200(apigen.EgressSecretList{
+			Secrets:   []apigen.EgressSecretDto{},
+			Inventory: []apigen.EgressSecretDto{},
+		}), nil
 	}
-	views, err := h.Secrets.List(ctx, call.Project())
 	if err != nil {
 		return none, &failure{"failed to list egress secrets", "could not list egress secrets", err}
 	}
-	out := make([]apigen.EgressSecretDto, len(views))
-	for i, v := range views {
-		st, err := apigen.ParseEgressSecretDtoStatus(v.Status)
-		if err != nil {
-			st = apigen.EgressSecretDtoStatusUnknown
-		}
-		routes := make([]apigen.EgressSecretRouteDto, len(v.Routes))
-		for j, r := range v.Routes {
-			methods := r.Methods
-			if methods == nil {
-				methods = []string{}
-			}
-			routes[j] = apigen.EgressSecretRouteDto{
-				Principal: r.Principal,
-				Name:      r.Name,
-				Target:    r.Target,
-				Inject:    r.Inject,
-				Methods:   methods,
-			}
-		}
-		perms := v.Permissions
-		if perms == nil {
-			perms = []string{}
-		}
-		out[i] = apigen.EgressSecretDto{
-			Name:            v.Name,
-			ShortName:       v.ShortName,
-			ProjectSlug:     v.ProjectSlug,
-			SettingKey:      v.SettingKey,
-			Command:         v.Command,
-			Configured:      v.Configured,
-			Status:          st,
-			Consecutive401:  v.Consecutive401,
-			First401At:      v.First401At,
-			Last401At:       v.Last401At,
-			LastAcceptedAt:  v.LastAcceptedAt,
-			ExpiresAt:       v.ExpiresAt,
-			LastProbeAt:     v.LastProbeAt,
-			LastProbeStatus: v.LastProbeStatus,
-			OpenIssue:       v.OpenIssue,
-			Routes:          routes,
-			Provider:        v.Provider,
-			Description:     v.Description,
-			CreateTokenURL:  v.CreateTokenURL,
-			CreateTokenNote: v.CreateTokenNote,
-			Permissions:     perms,
+	inventory := make([]apigen.EgressSecretDto, len(entries))
+	grantSecrets := make([]apigen.EgressSecretDto, 0, len(entries))
+	for i, e := range entries {
+		dto := entryToSecretDTO(e)
+		inventory[i] = dto
+		if e.Kind == secretreg.KindGrantSecret {
+			grantSecrets = append(grantSecrets, dto)
 		}
 	}
-	return apigen.ListEgressSecrets200(apigen.EgressSecretList{Secrets: out}), nil
+	return apigen.ListEgressSecrets200(apigen.EgressSecretList{
+		Secrets:   grantSecrets,
+		Inventory: inventory,
+	}), nil
+}
+
+func entryToSecretDTO(e secretreg.Entry) apigen.EgressSecretDto {
+	st, err := apigen.ParseEgressSecretDtoStatus(e.Status)
+	if err != nil {
+		st = apigen.EgressSecretDtoStatusUnknown
+	}
+	kind, err := apigen.ParseEgressSecretDtoKind(string(e.Kind))
+	if err != nil {
+		kind = apigen.EgressSecretDtoKindGrantSecret
+	}
+	routes := make([]apigen.EgressSecretRouteDto, len(e.Routes))
+	for j, r := range e.Routes {
+		methods := r.Methods
+		if methods == nil {
+			methods = []string{}
+		}
+		routes[j] = apigen.EgressSecretRouteDto{
+			Principal: r.Principal,
+			Name:      r.Name,
+			Target:    r.Target,
+			Inject:    r.Inject,
+			Methods:   methods,
+		}
+	}
+	hosts := e.Hosts
+	if hosts == nil {
+		hosts = []string{}
+	}
+	perms := e.Permissions
+	if perms == nil {
+		perms = []string{}
+	}
+	return apigen.EgressSecretDto{
+		Name:             e.Name,
+		ShortName:        e.ShortName,
+		Kind:             kind,
+		Testable:         e.Testable,
+		ProjectSlug:      e.ProjectSlug,
+		SettingKey:       e.SettingKey,
+		Command:          e.Command,
+		ManagePath:       e.ManagePath,
+		Configured:       e.Configured,
+		Status:           st,
+		Consecutive401:   e.Consecutive401,
+		First401At:       e.First401At,
+		Last401At:        e.Last401At,
+		LastAcceptedAt:   e.LastAcceptedAt,
+		ExpiresAt:        e.ExpiresAt,
+		RefreshExpiresAt: e.RefreshExpiresAt,
+		LastRefreshAt:    e.LastRefreshAt,
+		LastRefreshError: e.LastRefreshError,
+		LastProbeAt:      e.LastProbeAt,
+		LastProbeStatus:  e.LastProbeStatus,
+		OpenIssue:        e.OpenIssue,
+		AccountLabel:     e.AccountLabel,
+		Routes:           routes,
+		Hosts:            hosts,
+		Provider:         e.Provider,
+		Description:      e.Description,
+		CreateTokenURL:   e.CreateTokenURL,
+		CreateTokenNote:  e.CreateTokenNote,
+		Permissions:      perms,
+	}
 }
 
 // TestEgressSecret probes the adopted target of {secret} with either a candidate value or the stored secret.

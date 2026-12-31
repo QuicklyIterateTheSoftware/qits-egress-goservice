@@ -39,7 +39,7 @@ type claudeRetry struct {
 // newClaudeRetry returns the retry for a call that carries sent's access token, and the body to
 // send with the first attempt.
 func (p *EgressProxy) newClaudeRetry(method string, protoMajor int, sent *claude.Held, headers http.Header, body io.Reader, contentLength int64) (*claudeRetry, io.Reader) {
-	creds := p.opts.ClaudeCreds
+	creds := p.claudeCreds()
 	return p.newTokenRetry(method, protoMajor, sent.AccessToken, sent.RefreshToken, func(ctx context.Context, prev string) (string, string, bool) {
 		if creds == nil {
 			return "", "", false
@@ -53,7 +53,7 @@ func (p *EgressProxy) newClaudeRetry(method string, protoMajor int, sent *claude
 }
 
 func (p *EgressProxy) newAgyRetry(method string, protoMajor int, sentAccess, sentRefresh string, headers http.Header, body io.Reader, contentLength int64) (*claudeRetry, io.Reader) {
-	creds := p.opts.AgyCreds
+	creds := p.agyCreds()
 	return p.newTokenRetry(method, protoMajor, sentAccess, sentRefresh, func(ctx context.Context, prev string) (string, string, bool) {
 		if creds == nil {
 			return "", "", false

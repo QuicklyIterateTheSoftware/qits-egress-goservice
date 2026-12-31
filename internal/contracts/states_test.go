@@ -16,15 +16,15 @@ import (
 )
 
 const (
-	stateGrantTableHeld    = "a grant table is held"
-	stateNoGrantTableHeld  = "no grant table is held"
-	stateClaudeHeld        = "a claude credential is held"
-	stateNoClaudeHeld      = "no claude credential is held"
-	stateAgyHeld           = "an agy credential is held"
-	stateNoAgyHeld         = "no agy credential is held"
-	stateSecretsTracked    = "egress secrets are tracked"
-	contractGrantVersion   = int64(1764061200000)
-	contractGrantVersionS  = "1764061200000"
+	stateGrantTableHeld   = "a grant table is held"
+	stateNoGrantTableHeld = "no grant table is held"
+	stateClaudeHeld       = "a claude credential is held"
+	stateNoClaudeHeld     = "no claude credential is held"
+	stateAgyHeld          = "an agy credential is held"
+	stateNoAgyHeld        = "no agy credential is held"
+	stateSecretsTracked   = "egress secrets are tracked"
+	contractGrantVersion  = int64(1764061200000)
+	contractGrantVersionS = "1764061200000"
 )
 
 type stateResult struct {
@@ -52,6 +52,7 @@ func (s *states) reset() {
 		s.t.Fatal(err)
 	}
 	s.env.AgyCreds.Clear()
+	s.env.AgyClientCreds.Set("", "")
 	if err := s.env.Repo.ClearSecretStates(ctx); err != nil {
 		s.t.Fatal(err)
 	}
@@ -292,6 +293,12 @@ func (s *states) seedTrackedSecrets() {
 	}); err != nil {
 		s.t.Fatal(err)
 	}
+
+	// Seed held harness OAuth logins and configured AGY OAuth client credentials so
+	// inventory[] exercises all 3 SecretProvider kinds while secrets[] stays grant-only.
+	s.seedClaudeCredential()
+	s.seedAgyCredential()
+	s.env.AgyClientCreds.Set("contract-agy-client-id", "contract-agy-client-secret")
 }
 
 func (s *states) handlers() map[string]func() stateResult {

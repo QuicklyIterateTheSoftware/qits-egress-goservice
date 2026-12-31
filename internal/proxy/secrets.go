@@ -10,13 +10,43 @@ import (
 
 const secretEnvPrefix = "QITS_EGRESS_SECRET_"
 
+// excludedEnvSecretNames lists QITS_EGRESS_SECRET_* environment variable suffixes
+// that are NOT grant-declared secrets: non-secret tuning knobs for secret issue
+// tracking and legacy fallback aliases for OAuth client credentials (handled by
+// the agy-oauth-client SecretProvider instead). Excluding them keeps them out
+// of SecretStore and egress_secret_state.
+var excludedEnvSecretNames = map[string]struct{}{
+	"ISSUES_ENABLED":    {},
+	"ISSUES_PROJECT":    {},
+	"REFUSED_THRESHOLD": {},
+	"ISSUE_CONFIRM":     {},
+	"EXPIRY_WARNING":    {},
+	"ISSUES_SWEEP":      {},
+	"OPEN_ISSUE_PROBE":  {},
+	"AGY_CLIENT_ID":     {},
+	"AGY_CLIENT_SECRET": {},
+}
+
+// IsExcludedEnvSecretKey reports whether fullEnvKey (e.g. QITS_EGRESS_SECRET_ISSUES_ENABLED)
+// is explicitly excluded from LoadSecretsFromEnv.
+func IsExcludedEnvSecretKey(fullEnvKey string) bool {
+	if !strings.HasPrefix(fullEnvKey, secretEnvPrefix) {
+		return false
+	}
+	name := strings.TrimPrefix(fullEnvKey, secretEnvPrefix)
+	_, ok := excludedEnvSecretNames[name]
+	return ok
+}
+
 // SecretStore holds QITS_EGRESS_SECRET_* values loaded once at boot.
 // Never prints secret values in String().
 type SecretStore struct {
 	values map[string]string
 }
 
-// LoadSecretsFromEnv reads all non-blank QITS_EGRESS_SECRET_* environment variables.
+// LoadSecretsFromEnv reads all non-blank grant-secret QITS_EGRESS_SECRET_*
+// environment variables, excluding non-secret tuning knobs and OAuth client
+// credential fallback aliases.
 func LoadSecretsFromEnv() *SecretStore {
 	m := make(map[string]string)
 	for _, kv := range os.Environ() {
@@ -26,6 +56,9 @@ func LoadSecretsFromEnv() *SecretStore {
 		}
 		name := strings.TrimPrefix(k, secretEnvPrefix)
 		if name == "" || strings.TrimSpace(v) == "" {
+			continue
+		}
+		if _, excluded := excludedEnvSecretNames[name]; excluded {
 			continue
 		}
 		m[name] = v

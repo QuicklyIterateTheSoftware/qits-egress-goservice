@@ -98,14 +98,14 @@ type Config struct {
 	AgyTimeout       time.Duration
 
 	// Secret observation, probing & issue filing (qits-5777)
-	ProjectsURL                string
-	SecretIssuesEnabled        bool
-	SecretIssuesProject        string
-	SecretRefusedThreshold     int
-	SecretIssueConfirm         time.Duration
-	SecretExpiryWarning        time.Duration
-	SecretIssuesSweep          time.Duration
-	SecretOpenIssueProbe       time.Duration
+	ProjectsURL            string
+	SecretIssuesEnabled    bool
+	SecretIssuesProject    string
+	SecretRefusedThreshold int
+	SecretIssueConfirm     time.Duration
+	SecretExpiryWarning    time.Duration
+	SecretIssuesSweep      time.Duration
+	SecretOpenIssueProbe   time.Duration
 
 	// Shutdown
 	ShutdownDelay   time.Duration

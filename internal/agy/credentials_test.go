@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"qits.wohlben.eu/qits-egress-goservice/internal/secretreg"
 )
 
 func TestTokenEndpointRefresh(t *testing.T) {
@@ -30,10 +32,16 @@ func TestTokenEndpointRefresh(t *testing.T) {
 	}))
 	defer srv.Close()
 
+	reg := secretreg.NewRegistry()
+	creds := NewClientCredentials("cid-1", "csec-1")
+	if got := creds.String(); strings.Contains(got, "cid-1") || strings.Contains(got, "csec-1") {
+		t.Fatalf("ClientCredentials.String() leaked values: %q", got)
+	}
+	handle := secretreg.Register(reg, creds, NewClientSecretProvider(creds, "qits-egress-goservice", "dev"))
+
 	ep := &TokenEndpoint{
-		URL:          srv.URL + "/token",
-		ClientID:     "cid-1",
-		ClientSecret: "csec-1",
+		URL:         srv.URL + "/token",
+		Credentials: handle,
 	}
 	now := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
 	out := ep.Refresh(context.Background(), "ref-1", now)
@@ -53,9 +61,20 @@ func TestTokenEndpointRefresh(t *testing.T) {
 }
 
 func TestTokenEndpointMissingClientConfig(t *testing.T) {
+	// Zero-value unregistered Handle must be refused.
 	ep := &TokenEndpoint{URL: "https://oauth2.googleapis.com/token"}
 	out := ep.Refresh(context.Background(), "ref-1", time.Now())
 	if out.Rotation.Succeeded() || !strings.Contains(out.Rotation.Error, "not configured") {
-		t.Fatalf("expected not configured error, got %+v", out)
+		t.Fatalf("expected not configured error for unregistered handle, got %+v", out)
+	}
+
+	// Registered handle with empty values must also be refused.
+	reg := secretreg.NewRegistry()
+	empty := NewClientCredentials("", "")
+	handle := secretreg.Register(reg, empty, NewClientSecretProvider(empty, "qits-egress-goservice", "dev"))
+	ep2 := &TokenEndpoint{URL: "https://oauth2.googleapis.com/token", Credentials: handle}
+	out2 := ep2.Refresh(context.Background(), "ref-1", time.Now())
+	if out2.Rotation.Succeeded() || !strings.Contains(out2.Rotation.Error, "not configured") {
+		t.Fatalf("expected not configured error for empty client creds, got %+v", out2)
 	}
 }

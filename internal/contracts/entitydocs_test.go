@@ -13,8 +13,8 @@ var entityDocs = entitydocs.Options{
 	OpenAPI: contracts.OpenAPIFile,
 	Tables: map[string]entitydocs.Marking{
 		"egress_grant_table":       entitydocs.Domain("putGrantTable", "getGrantTable"),
-		"egress_claude_credential": entitydocs.Domain("putClaudeCredential", "getClaudeCredential"),
-		"egress_agy_credential":    entitydocs.Domain("putAgyCredential", "getAgyCredential"),
+		"egress_claude_credential": entitydocs.Domain("putClaudeCredential", "getClaudeCredential", "listEgressSecrets"),
+		"egress_agy_credential":    entitydocs.Domain("putAgyCredential", "getAgyCredential", "listEgressSecrets"),
 		"egress_secret_state":      entitydocs.Domain("listEgressSecrets", "testEgressSecret"),
 		"egress_secret_issue":      entitydocs.Domain("listEgressSecrets"),
 	},

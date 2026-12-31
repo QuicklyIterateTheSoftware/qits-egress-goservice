@@ -8,6 +8,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"qits.wohlben.eu/qits-egress-goservice/internal/secretreg"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -59,8 +61,11 @@ func TestQuotaTrackerRefreshFetchesUsageAndHandles429Backoff(t *testing.T) {
 	var nextStatus atomic.Int32
 	nextStatus.Store(http.StatusOK)
 
+	reg := secretreg.NewRegistry()
+	credsHandle := secretreg.Register(reg, creds, NewSecretProvider(creds, []string{"api.anthropic.com"}, 0))
+
 	qt := NewQuotaTracker(QuotaOptions{
-		Creds:    creds,
+		Creds:    credsHandle,
 		UsageURL: "https://api.anthropic.com/api/oauth/usage",
 		Now:      func() time.Time { return now },
 		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
@@ -143,10 +148,19 @@ func TestQuotaTrackerRefreshFetchesUsageAndHandles429Backoff(t *testing.T) {
 func TestQuotaTrackerRefreshWithoutUsableCredentialReturnsCachedSnapshot(t *testing.T) {
 	now := time.Date(2026, 12, 30, 16, 20, 0, 0, time.UTC)
 	creds := NewCredentials(Options{Now: func() time.Time { return now }})
-	qt := NewQuotaTracker(QuotaOptions{Creds: creds, Now: func() time.Time { return now }})
+	reg := secretreg.NewRegistry()
+	credsHandle := secretreg.Register(reg, creds, NewSecretProvider(creds, []string{"api.anthropic.com"}, 0))
+	qt := NewQuotaTracker(QuotaOptions{Creds: credsHandle, Now: func() time.Time { return now }})
 
 	snap := qt.Refresh(context.Background())
 	if len(snap.Limits) != 0 || snap.RefreshError == nil {
 		t.Fatalf("expected empty limits with refreshError when no credential held: %+v", snap)
+	}
+
+	// Unregistered zero-value handle must also be refused.
+	qtUnreg := NewQuotaTracker(QuotaOptions{Now: func() time.Time { return now }})
+	snapUnreg := qtUnreg.Refresh(context.Background())
+	if len(snapUnreg.Limits) != 0 || snapUnreg.RefreshError == nil {
+		t.Fatalf("expected refreshError when creds handle is unregistered: %+v", snapUnreg)
 	}
 }

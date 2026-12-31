@@ -22,6 +22,8 @@ import (
 	"qits.wohlben.eu/qits-egress-goservice/internal/grants"
 	"qits.wohlben.eu/qits-egress-goservice/internal/identity"
 	"qits.wohlben.eu/qits-egress-goservice/internal/proxy"
+	"qits.wohlben.eu/qits-egress-goservice/internal/secretreg"
+	"qits.wohlben.eu/qits-egress-goservice/internal/secrets"
 	"qits.wohlben.eu/qits-egress-goservice/internal/testkit"
 	"qits.wohlben.eu/qits-egress-goservice/internal/tlsleaf"
 	"qits.wohlben.eu/qits-integrations-golib/auth"
@@ -130,14 +132,25 @@ func coreStart(t *testing.T, o coreRigOptions) *coreRig {
 		check = 10 * time.Millisecond
 	}
 	forwards := proxy.NewForwardedCallers()
+	reg := secretreg.NewRegistry()
+	secretStore := proxy.NewSecretStore(o.secrets)
+	secretsHandle := secretreg.Register(reg, secretStore, secrets.NewManager(secrets.ManagerOptions{
+		Grants:  idx,
+		Secrets: secretStore,
+		Log:     quiet,
+	}))
+	var claudeCredsHandle secretreg.Handle[*claude.Credentials]
+	if o.claudeCreds != nil {
+		claudeCredsHandle = secretreg.Register(reg, o.claudeCreds, claude.NewSecretProvider(o.claudeCreds, o.claudeHosts, 0))
+	}
 	opts := proxy.Options{
 		Grants:           idx,
 		Identity:         identity.NewCallerIdentity(normalizer, "dev"),
 		PlatformBearers:  bearers,
-		Secrets:          proxy.NewSecretStore(o.secrets),
+		Secrets:          secretsHandle,
 		Leaves:           leaves,
 		ClaudeHosts:      claudeHosts,
-		ClaudeCreds:      o.claudeCreds,
+		ClaudeCreds:      claudeCredsHandle,
 		Passthrough:      o.passthrough,
 		Forwards:         forwards,
 		ProxyAddr:        "127.0.0.1:0",

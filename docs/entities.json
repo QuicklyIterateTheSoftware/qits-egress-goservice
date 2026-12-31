@@ -22,6 +22,14 @@
           "cardinality": "single"
         },
         {
+          "operationId": "listEgressSecrets",
+          "method": "GET",
+          "path": "/egress/api/secrets",
+          "dto": "EgressSecretList",
+          "kind": "schema",
+          "cardinality": "single"
+        },
+        {
           "operationId": "putAgyCredential",
           "method": "PUT",
           "path": "/egress/api/agy-credential",
@@ -47,6 +55,14 @@
           "method": "GET",
           "path": "/egress/api/claude-credential",
           "dto": "ClaudeCredentialStatus",
+          "kind": "schema",
+          "cardinality": "single"
+        },
+        {
+          "operationId": "listEgressSecrets",
+          "method": "GET",
+          "path": "/egress/api/secrets",
+          "dto": "EgressSecretList",
           "kind": "schema",
           "cardinality": "single"
         },

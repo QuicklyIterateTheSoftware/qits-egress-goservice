@@ -384,11 +384,30 @@ func TestEdgeSecretsLoadFromEnvAndNeverPrint(t *testing.T) {
 	t.Setenv("QITS_EGRESS_SECRET_EDGE_BLANK", "   ")
 	t.Setenv("QITS_EGRESS_SECRET_", "nameless")
 	t.Setenv("NOT_QITS_EGRESS_SECRET_EDGE", "ignored")
+	// Tuning knobs and AGY OAuth client fallback aliases must never enter SecretStore.
+	for _, excluded := range []string{
+		"QITS_EGRESS_SECRET_ISSUES_ENABLED",
+		"QITS_EGRESS_SECRET_ISSUES_PROJECT",
+		"QITS_EGRESS_SECRET_REFUSED_THRESHOLD",
+		"QITS_EGRESS_SECRET_ISSUE_CONFIRM",
+		"QITS_EGRESS_SECRET_EXPIRY_WARNING",
+		"QITS_EGRESS_SECRET_ISSUES_SWEEP",
+		"QITS_EGRESS_SECRET_OPEN_ISSUE_PROBE",
+		"QITS_EGRESS_SECRET_AGY_CLIENT_ID",
+		"QITS_EGRESS_SECRET_AGY_CLIENT_SECRET",
+	} {
+		t.Setenv(excluded, "must-be-excluded")
+	}
 	s := proxy.LoadSecretsFromEnv()
 	if v, ok := s.Get("EDGE_API_KEY"); !ok || v != "edge-value-1" {
 		t.Fatalf("EDGE_API_KEY=%q ok=%v", v, ok)
 	}
-	for _, name := range []string{"EDGE_BLANK", "", "EDGE", "QITS_EGRESS_SECRET_EDGE_API_KEY"} {
+	for _, name := range []string{
+		"EDGE_BLANK", "", "EDGE", "QITS_EGRESS_SECRET_EDGE_API_KEY",
+		"ISSUES_ENABLED", "ISSUES_PROJECT", "REFUSED_THRESHOLD", "ISSUE_CONFIRM",
+		"EXPIRY_WARNING", "ISSUES_SWEEP", "OPEN_ISSUE_PROBE",
+		"AGY_CLIENT_ID", "AGY_CLIENT_SECRET",
+	} {
 		if _, ok := s.Get(name); ok {
 			t.Errorf("%q must not be loaded", name)
 		}

@@ -75,10 +75,26 @@ func TestEgressSecretsListAndTestAPI(t *testing.T) {
 	agentTok := env.Idp.Mint(t, []string{"qits:agent"}, map[string]any{"sub": "agent-1"})
 	deskAdminTok := env.Idp.Mint(t, []string{"qits:desk-admin"}, map[string]any{"sub": "desk-1"})
 
-	// Empty grant table -> 200 {"secrets":[]}
+	// Empty grant table -> 200 with empty secrets[] and unified non-grant inventory[]
 	res, body := env.Request(t, http.MethodGet, "/egress/api/secrets", agentTok, "")
-	if res.StatusCode != http.StatusOK || body != `{"secrets":[]}` {
-		t.Fatalf("expected empty secrets list, got %d %s", res.StatusCode, body)
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for empty grant table, got %d %s", res.StatusCode, body)
+	}
+	var emptyList struct {
+		Secrets   []json.RawMessage `json:"secrets"`
+		Inventory []struct {
+			Name string `json:"name"`
+			Kind string `json:"kind"`
+		} `json:"inventory"`
+	}
+	if err := json.Unmarshal([]byte(body), &emptyList); err != nil {
+		t.Fatalf("decode empty secrets list: %v %s", err, body)
+	}
+	if len(emptyList.Secrets) != 0 {
+		t.Fatalf("expected empty grant secrets[], got %d: %s", len(emptyList.Secrets), body)
+	}
+	if len(emptyList.Inventory) != 4 {
+		t.Fatalf("expected 4 non-grant secrets in inventory[], got %d: %s", len(emptyList.Inventory), body)
 	}
 
 	// Adopt grant table with HETZNER_DNS (configured) and PROJECT_QITS_GITHUB_BACKUP (missing)

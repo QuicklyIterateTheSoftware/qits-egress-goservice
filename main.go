@@ -23,6 +23,7 @@ import (
 	"qits.wohlben.eu/qits-egress-goservice/internal/ingress"
 	"qits.wohlben.eu/qits-egress-goservice/internal/peers"
 	"qits.wohlben.eu/qits-egress-goservice/internal/proxy"
+	"qits.wohlben.eu/qits-egress-goservice/internal/secretreg"
 	"qits.wohlben.eu/qits-egress-goservice/internal/secrets"
 	"qits.wohlben.eu/qits-egress-goservice/internal/store"
 	"qits.wohlben.eu/qits-egress-goservice/internal/tlsleaf"
@@ -139,6 +140,9 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) (err error
 		Log:            log,
 	})
 
+	secretRegistry := secretreg.NewRegistry()
+
+	claudeHosts := proxy.NewClaudeHosts(cfg.ClaudeHosts)
 	claudeEndpoint := &claude.TokenEndpoint{
 		URL:      cfg.ClaudeTokenURL,
 		ClientID: cfg.ClaudeClientID,
@@ -152,18 +156,28 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) (err error
 		RereadEvery:   cfg.ClaudeReread,
 		Log:           log,
 	})
+	claudeCredsHandle := secretreg.Register(
+		secretRegistry,
+		claudeCreds,
+		claude.NewSecretProvider(claudeCreds, claudeHosts.Hosts(), cfg.SecretExpiryWarning),
+	)
 	claudeQuotas := claude.NewQuotaTracker(claude.QuotaOptions{
-		Creds:   claudeCreds,
+		Creds:   claudeCredsHandle,
 		Timeout: cfg.ClaudeTimeout,
 		Log:     log,
 	})
-	claudeHosts := proxy.NewClaudeHosts(cfg.ClaudeHosts)
 
+	agyHosts := proxy.NewAgyHosts(cfg.AgyHosts)
+	agyClientCreds := agy.NewClientCredentials(cfg.AgyClientID, cfg.AgyClientSecret)
+	agyClientHandle := secretreg.Register(
+		secretRegistry,
+		agyClientCreds,
+		agy.NewClientSecretProvider(agyClientCreds, cfg.ApplicationName, cfg.Environment),
+	)
 	agyEndpoint := &agy.TokenEndpoint{
-		URL:          cfg.AgyTokenURL,
-		ClientID:     cfg.AgyClientID,
-		ClientSecret: cfg.AgyClientSecret,
-		Timeout:      cfg.AgyTimeout,
+		URL:         cfg.AgyTokenURL,
+		Credentials: agyClientHandle,
+		Timeout:     cfg.AgyTimeout,
 	}
 	agyCreds := agy.NewCredentials(agy.Options{
 		Repo:          repo,
@@ -173,7 +187,11 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) (err error
 		RereadEvery:   cfg.AgyReread,
 		Log:           log,
 	})
-	agyHosts := proxy.NewAgyHosts(cfg.AgyHosts)
+	agyCredsHandle := secretreg.Register(
+		secretRegistry,
+		agyCreds,
+		agy.NewSecretProvider(agyCreds, agyHosts.Hosts()),
+	)
 
 	leafDoor := &tlsleaf.Door{
 		CertificatesURL: cfg.CertificatesURL,
@@ -245,6 +263,7 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) (err error
 		OpenIssueProbeInterval: cfg.SecretOpenIssueProbe,
 		Log:                    log,
 	})
+	secretsHandle := secretreg.Register(secretRegistry, secretStore, secretMgr)
 	grantIdx.OnAdopted(func(tbl *grants.Table) {
 		go secretMgr.SyncTable(bgCtx, tbl)
 	})
@@ -261,14 +280,14 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) (err error
 		Grants:           grantIdx,
 		Identity:         callerID,
 		PlatformBearers:  platformBearers,
-		Secrets:          secretStore,
+		Secrets:          secretsHandle,
 		SecretObserver:   secretMgr.Observer(),
 		Leaves:           leafMgr,
 		ClaudeHosts:      claudeHosts,
-		ClaudeCreds:      claudeCreds,
+		ClaudeCreds:      claudeCredsHandle,
 		ClaudeQuotas:     claudeQuotas,
 		AgyHosts:         agyHosts,
-		AgyCreds:         agyCreds,
+		AgyCreds:         agyCredsHandle,
 		Passthrough:      passthrough,
 		Forwards:         forwards,
 		ProxyAddr:        cfg.ProxyAddr,
@@ -349,6 +368,7 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) (err error
 		ClaudeQuotas:     claudeQuotas,
 		AgyCreds:         agyCreds,
 		Secrets:          secretMgr,
+		SecretRegistry:   secretRegistry,
 		ForwardDoor:      forwardDoor,
 		Validator:        validator,
 		Probes:           &probes,

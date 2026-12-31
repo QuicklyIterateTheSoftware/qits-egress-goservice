@@ -41,6 +41,7 @@ import (
 	"qits.wohlben.eu/qits-egress-goservice/internal/identity"
 	"qits.wohlben.eu/qits-egress-goservice/internal/ingress"
 	"qits.wohlben.eu/qits-egress-goservice/internal/proxy"
+	"qits.wohlben.eu/qits-egress-goservice/internal/secretreg"
 	"qits.wohlben.eu/qits-egress-goservice/internal/secrets"
 	"qits.wohlben.eu/qits-egress-goservice/internal/store"
 	"qits.wohlben.eu/qits-egress-goservice/internal/tlsleaf"
@@ -312,21 +313,23 @@ func Database(t testing.TB) *db.Pool {
 
 // Options customises Start.
 type Options struct {
-	Secrets        map[string]string
-	PlatformOrigin string
-	AllowPlainHTTP bool
-	ClaudeTokenURL string
-	AgyTokenURL    string
-	PassthroughNet proxy.PassthroughNetwork
-	UpstreamTLS    *tls.Config
-	ClaudeDialer   proxy.ClaudeDialer
-	AgyDialer      proxy.ClaudeDialer
-	WorkloadTLS    proxy.WorkloadCertProvider
-	ProbeTransport http.RoundTripper
-	IssueDesk      secrets.IssueDesk
-	IssuesEnabled  bool
-	Domain         string
-	Now            func() time.Time
+	Secrets         map[string]string
+	AgyClientID     string
+	AgyClientSecret string
+	PlatformOrigin  string
+	AllowPlainHTTP  bool
+	ClaudeTokenURL  string
+	AgyTokenURL     string
+	PassthroughNet  proxy.PassthroughNetwork
+	UpstreamTLS     *tls.Config
+	ClaudeDialer    proxy.ClaudeDialer
+	AgyDialer       proxy.ClaudeDialer
+	WorkloadTLS     proxy.WorkloadCertProvider
+	ProbeTransport  http.RoundTripper
+	IssueDesk       secrets.IssueDesk
+	IssuesEnabled   bool
+	Domain          string
+	Now             func() time.Time
 	// CredentialWriter is the client that may write the model logins; "dev-qits-workspaces" when empty.
 	CredentialWriter string
 	// Log takes everything the service logs, in place of stderr or nothing.
@@ -335,19 +338,21 @@ type Options struct {
 
 // Env is a running in-process test instance of qits-egress-goservice.
 type Env struct {
-	URL         string
-	Pool        *db.Pool
-	Repo        *store.Repository
-	Idp         *Idp
-	CA          *TestCA
-	Grants       *grants.Index
-	ClaudeCreds  *claude.Credentials
-	ClaudeQuotas *claude.QuotaTracker
-	AgyCreds     *agy.Credentials
-	Secrets     *secrets.Manager
-	Leaves      *tlsleaf.Manager
-	Proxy       *proxy.EgressProxy
-	Handler     api.Handler
+	URL            string
+	Pool           *db.Pool
+	Repo           *store.Repository
+	Idp            *Idp
+	CA             *TestCA
+	Grants         *grants.Index
+	ClaudeCreds    *claude.Credentials
+	ClaudeQuotas   *claude.QuotaTracker
+	AgyCreds       *agy.Credentials
+	AgyClientCreds *agy.ClientCredentials
+	Secrets        *secrets.Manager
+	SecretRegistry *secretreg.Registry
+	Leaves         *tlsleaf.Manager
+	Proxy          *proxy.EgressProxy
+	Handler        api.Handler
 }
 
 // Start boots the full server (Postgres, fake IdP, CA, management API + ingress, proxy 8081 + 8443).
@@ -382,6 +387,9 @@ func Start(t testing.TB, opts Options) *Env {
 		Log:            log,
 	})
 
+	secretRegistry := secretreg.NewRegistry()
+
+	claudeHosts := proxy.NewClaudeHosts([]string{"api.anthropic.com", "platform.claude.com", "claude.ai"})
 	claudeURL := opts.ClaudeTokenURL
 	if claudeURL == "" {
 		claudeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -409,12 +417,18 @@ func Start(t testing.TB, opts Options) *Env {
 		Now:           opts.Now,
 		Log:           log,
 	})
+	claudeCredsHandle := secretreg.Register(
+		secretRegistry,
+		claudeCreds,
+		claude.NewSecretProvider(claudeCreds, claudeHosts.Hosts(), 168*time.Hour),
+	)
 	claudeQuotas := claude.NewQuotaTracker(claude.QuotaOptions{
-		Creds: claudeCreds,
+		Creds: claudeCredsHandle,
 		Now:   opts.Now,
 		Log:   log,
 	})
 
+	agyHosts := proxy.NewAgyHosts(strings.Split(config.DefaultAgyHosts, ","))
 	agyURL := opts.AgyTokenURL
 	if agyURL == "" {
 		agySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -428,13 +442,26 @@ func Start(t testing.TB, opts Options) *Env {
 		t.Cleanup(agySrv.Close)
 		agyURL = agySrv.URL + "/token"
 	}
+	agyClientID := opts.AgyClientID
+	if agyClientID == "" {
+		agyClientID = "test-agy-client"
+	}
+	agyClientSecret := opts.AgyClientSecret
+	if agyClientSecret == "" {
+		agyClientSecret = "test-agy-secret"
+	}
+	agyClientCreds := agy.NewClientCredentials(agyClientID, agyClientSecret)
+	agyClientHandle := secretreg.Register(
+		secretRegistry,
+		agyClientCreds,
+		agy.NewClientSecretProvider(agyClientCreds, "qits-egress-goservice", "dev"),
+	)
 	agyCreds := agy.NewCredentials(agy.Options{
 		Repo: repo,
 		Endpoint: &agy.TokenEndpoint{
-			URL:          agyURL,
-			ClientID:     "test-agy-client",
-			ClientSecret: "test-agy-secret",
-			Timeout:      5 * time.Second,
+			URL:         agyURL,
+			Credentials: agyClientHandle,
+			Timeout:     5 * time.Second,
 		},
 		RefreshCheck:  time.Hour,
 		RefreshMargin: 10 * time.Minute,
@@ -442,6 +469,11 @@ func Start(t testing.TB, opts Options) *Env {
 		Now:           opts.Now,
 		Log:           log,
 	})
+	agyCredsHandle := secretreg.Register(
+		secretRegistry,
+		agyCreds,
+		agy.NewSecretProvider(agyCreds, agyHosts.Hosts()),
+	)
 
 	leafMgr := tlsleaf.NewManager(tlsleaf.ManagerOptions{
 		Issuer:        ca,
@@ -488,19 +520,20 @@ func Start(t testing.TB, opts Options) *Env {
 		Now:           opts.Now,
 		Log:           log,
 	})
+	secretsHandle := secretreg.Register(secretRegistry, secretStore, secretMgr)
 
 	egressProxy := proxy.New(proxy.Options{
 		Grants:           grantIdx,
 		Identity:         callerID,
 		PlatformBearers:  platformBearers,
-		Secrets:          secretStore,
+		Secrets:          secretsHandle,
 		SecretObserver:   secretMgr.Observer(),
 		Leaves:           leafMgr,
-		ClaudeHosts:      proxy.NewClaudeHosts([]string{"api.anthropic.com", "platform.claude.com", "claude.ai"}),
-		ClaudeCreds:      claudeCreds,
+		ClaudeHosts:      claudeHosts,
+		ClaudeCreds:      claudeCredsHandle,
 		ClaudeQuotas:     claudeQuotas,
-		AgyHosts:         proxy.NewAgyHosts(strings.Split(config.DefaultAgyHosts, ",")),
-		AgyCreds:         agyCreds,
+		AgyHosts:         agyHosts,
+		AgyCreds:         agyCredsHandle,
 		Passthrough:      pt,
 		Forwards:         forwards,
 		ProxyAddr:        "127.0.0.1:0",
@@ -540,6 +573,7 @@ func Start(t testing.TB, opts Options) *Env {
 		ClaudeQuotas:     claudeQuotas,
 		AgyCreds:         agyCreds,
 		Secrets:          secretMgr,
+		SecretRegistry:   secretRegistry,
 		ForwardDoor:      forwardDoor,
 		Validator:        validator,
 		Probes:           &probes,
@@ -557,19 +591,21 @@ func Start(t testing.TB, opts Options) *Env {
 	t.Cleanup(srv.Close)
 
 	return &Env{
-		URL:         srv.URL,
-		Pool:        pool,
-		Repo:        repo,
-		Idp:         idp,
-		CA:          ca,
-		Grants:       grantIdx,
-		ClaudeCreds:  claudeCreds,
-		ClaudeQuotas: claudeQuotas,
-		AgyCreds:     agyCreds,
-		Secrets:     secretMgr,
-		Leaves:      leafMgr,
-		Proxy:       egressProxy,
-		Handler:     h,
+		URL:            srv.URL,
+		Pool:           pool,
+		Repo:           repo,
+		Idp:            idp,
+		CA:             ca,
+		Grants:         grantIdx,
+		ClaudeCreds:    claudeCreds,
+		ClaudeQuotas:   claudeQuotas,
+		AgyCreds:       agyCreds,
+		AgyClientCreds: agyClientCreds,
+		Secrets:        secretMgr,
+		SecretRegistry: secretRegistry,
+		Leaves:         leafMgr,
+		Proxy:          egressProxy,
+		Handler:        h,
 	}
 }
 

@@ -26,6 +26,7 @@ import (
 	"qits.wohlben.eu/qits-egress-goservice/internal/claude"
 	"qits.wohlben.eu/qits-egress-goservice/internal/grants"
 	"qits.wohlben.eu/qits-egress-goservice/internal/identity"
+	"qits.wohlben.eu/qits-egress-goservice/internal/secretreg"
 	"qits.wohlben.eu/qits-egress-goservice/internal/tlsleaf"
 )
 
@@ -49,14 +50,14 @@ type Options struct {
 	Grants          *grants.Index
 	Identity        *identity.CallerIdentity
 	PlatformBearers *identity.PlatformBearers
-	Secrets         *SecretStore
+	Secrets         secretreg.Handle[*SecretStore]
 	SecretObserver  SecretResponseObserver
 	Leaves          *tlsleaf.Manager
 	ClaudeHosts     *ClaudeHosts
-	ClaudeCreds     *claude.Credentials
+	ClaudeCreds     secretreg.Handle[*claude.Credentials]
 	ClaudeQuotas    *claude.QuotaTracker
 	AgyHosts        *AgyHosts
-	AgyCreds        *agy.Credentials
+	AgyCreds        secretreg.Handle[*agy.Credentials]
 	Passthrough     *Passthrough
 	Forwards        *ForwardedCallers
 
@@ -773,7 +774,7 @@ func (p *EgressProxy) handleConnect(call *callContext) {
 
 	// Claude hosts (only intercept when Go holds a usable login; otherwise blind passthrough).
 	if p.opts.ClaudeHosts != nil && p.opts.ClaudeHosts.Serves(call.verdict.Principal, authority.Host, authority.Port) {
-		if p.opts.ClaudeCreds != nil && p.opts.ClaudeCreds.Usable() {
+		if creds := p.claudeCreds(); creds != nil && creds.Usable() {
 			call.audit.Route("claude")
 			p.openInterceptedTunnel(call, authority, nil)
 			return
@@ -782,7 +783,7 @@ func (p *EgressProxy) handleConnect(call *callContext) {
 
 	// Antigravity (AGY) hosts (only intercept when Go holds a usable login; otherwise blind passthrough).
 	if p.opts.AgyHosts != nil && p.opts.AgyHosts.Serves(call.verdict.Principal, authority.Host, authority.Port) {
-		if p.opts.AgyCreds != nil && p.opts.AgyCreds.Usable() {
+		if creds := p.agyCreds(); creds != nil && creds.Usable() {
 			call.audit.Route("agy")
 			p.openInterceptedTunnel(call, authority, nil)
 			return
@@ -849,7 +850,7 @@ func (p *EgressProxy) serveGrantedRoute(call *callContext, route *grants.Compile
 		injectHeader = "Authorization"
 		injectValue = "Bearer " + ex.Token
 	} else {
-		secretVal, ok := p.opts.Secrets.Get(route.Secret)
+		secretVal, ok := p.secretStore().Get(route.Secret)
 		if !ok {
 			call.audit.Deny("no-secret")
 			drainAndWriteJSON(call.w, call.r, http.StatusBadGateway, map[string]any{"error": "secret not configured"})
@@ -926,8 +927,8 @@ func (p *EgressProxy) serveGrantedRoute(call *callContext, route *grants.Compile
 func (p *EgressProxy) serveClaude(call *callContext, target *AbsoluteTarget) {
 	call.audit.Route("claude")
 	var held *claude.Held
-	if p.opts.ClaudeCreds != nil {
-		held = p.opts.ClaudeCreds.Current()
+	if creds := p.claudeCreds(); creds != nil {
+		held = creds.Current()
 	}
 
 	var preReadBody []byte
@@ -1097,8 +1098,8 @@ func (p *EgressProxy) serveClaude(call *callContext, target *AbsoluteTarget) {
 func (p *EgressProxy) serveAgy(call *callContext, target *AbsoluteTarget) {
 	call.audit.Route("agy")
 	var held *agy.Held
-	if p.opts.AgyCreds != nil {
-		held = p.opts.AgyCreds.Current()
+	if creds := p.agyCreds(); creds != nil {
+		held = creds.Current()
 	}
 
 	var preReadBody []byte
@@ -1501,6 +1502,30 @@ func (p *EgressProxy) currentTable() *grants.Table {
 		return nil
 	}
 	return p.opts.Grants.Current()
+}
+
+func (p *EgressProxy) secretStore() *SecretStore {
+	s, ok := p.opts.Secrets.Get()
+	if !ok {
+		return nil
+	}
+	return s
+}
+
+func (p *EgressProxy) claudeCreds() *claude.Credentials {
+	c, ok := p.opts.ClaudeCreds.Get()
+	if !ok {
+		return nil
+	}
+	return c
+}
+
+func (p *EgressProxy) agyCreds() *agy.Credentials {
+	c, ok := p.opts.AgyCreds.Get()
+	if !ok {
+		return nil
+	}
+	return c
 }
 
 func hijackAndSpliceConnect(call *callContext, upConn net.Conn, onRelease func()) {

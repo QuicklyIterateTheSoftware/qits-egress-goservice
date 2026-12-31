@@ -141,13 +141,16 @@ components:
           description: Always true.
     EgressSecretDto:
       type: object
-      description: "State and replacement metadata of one declared egress secret — never carries a secret value or hash."
+      description: "State and replacement metadata of one egress secret — never carries a secret value, token, client secret, or hash."
       required:
       - name
       - shortName
+      - kind
+      - testable
       - projectSlug
       - settingKey
       - command
+      - managePath
       - configured
       - status
       - consecutive401
@@ -155,10 +158,15 @@ components:
       - last401At
       - lastAcceptedAt
       - expiresAt
+      - refreshExpiresAt
+      - lastRefreshAt
+      - lastRefreshError
       - lastProbeAt
       - lastProbeStatus
       - openIssue
+      - accountLabel
       - routes
+      - hosts
       - provider
       - description
       - createTokenUrl
@@ -169,12 +177,19 @@ components:
           type: string
         shortName:
           type: string
+        kind:
+          type: string
+          enum: [GRANT_SECRET, OAUTH_CLIENT_SECRET, HARNESS_OAUTH]
+        testable:
+          type: boolean
         projectSlug:
           type: [string, "null"]
         settingKey:
           type: string
         command:
           type: string
+        managePath:
+          type: [string, "null"]
         configured:
           type: boolean
         status:
@@ -195,6 +210,14 @@ components:
         expiresAt:
           type: [string, "null"]
           format: date-time
+        refreshExpiresAt:
+          type: [string, "null"]
+          format: date-time
+        lastRefreshAt:
+          type: [string, "null"]
+          format: date-time
+        lastRefreshError:
+          type: [string, "null"]
         lastProbeAt:
           type: [string, "null"]
           format: date-time
@@ -203,10 +226,16 @@ components:
           format: int32
         openIssue:
           type: [string, "null"]
+        accountLabel:
+          type: [string, "null"]
         routes:
           type: array
           items:
             $ref: "#/components/schemas/EgressSecretRouteDto"
+        hosts:
+          type: array
+          items:
+            type: string
         provider:
           type: [string, "null"]
         description:
@@ -221,10 +250,16 @@ components:
             type: string
     EgressSecretList:
       type: object
-      required: [secrets]
+      required: [secrets, inventory]
       properties:
         secrets:
           type: array
+          description: "Grant-declared egress secrets (GRANT_SECRET only, preserved for backward compatibility)."
+          items:
+            $ref: "#/components/schemas/EgressSecretDto"
+        inventory:
+          type: array
+          description: "Complete unified inventory of every secret held by qits-egress (GRANT_SECRET, OAUTH_CLIENT_SECRET, HARNESS_OAUTH)."
           items:
             $ref: "#/components/schemas/EgressSecretDto"
     EgressSecretRouteDto:
@@ -700,12 +735,12 @@ paths:
         - qits:agent
   /egress/api/secrets:
     get:
-      summary: "List declared egress secrets, their health state, open issue, and replacement metadata — never a secret value"
+      summary: "List every secret held by qits-egress, its health state, open issue, and replacement metadata — never a secret value"
       operationId: listEgressSecrets
       x-qits-action:
         version: 1
         command: egress secrets list
-        summary: "List every egress secret declared in the adopted grant table, its status, expiry, open issue, and replacement command — never a secret value."
+        summary: "List every secret held by qits-egress (grant secrets, OAuth client credentials, and managed harness logins), its status, expiry, open issue, and replacement command — never a secret value."
         notes:
         - "Filter to one project with --project <slug>."
         - "Replace a secret with `qits egress secrets set <SECRET>` (add `--project <slug>` for a project secret)."
@@ -716,9 +751,10 @@ paths:
         args:
           project: { option: --project }
         output:
-          rows: secrets
+          rows: inventory
           columns:
           - name
+          - kind
           - status
           - configured
           - expiresAt

@@ -12,8 +12,14 @@ import (
 
 	"qits.wohlben.eu/qits-egress-goservice/internal/grants"
 	"qits.wohlben.eu/qits-egress-goservice/internal/proxy"
+	"qits.wohlben.eu/qits-egress-goservice/internal/secretreg"
 	"qits.wohlben.eu/qits-egress-goservice/internal/store"
 )
+
+// GrantSecretsProviderID is the SecretProvider ID for grant-declared secrets.
+const GrantSecretsProviderID = "grant-secrets"
+
+var _ secretreg.SecretProvider = (*Manager)(nil)
 
 // Status constants matching docs/openapi.yml EgressSecretDto.status.
 const (
@@ -51,6 +57,7 @@ type SecretView struct {
 	LastProbeStatus *int32
 	OpenIssue       *string
 	Routes          []RouteView
+	Hosts           []string
 	Provider        *string
 	Description     *string
 	CreateTokenURL  *string
@@ -420,6 +427,7 @@ func (m *Manager) List(ctx context.Context, projectFilter string) ([]SecretView,
 		status := m.computeStatus(configured, stPtr, openPtr, now)
 
 		routeViews := make([]RouteView, 0, len(routes))
+		hostSet := map[string]struct{}{}
 		for _, r := range routes {
 			methods := append([]string(nil), r.MethodsList...)
 			if methods == nil {
@@ -429,6 +437,9 @@ func (m *Manager) List(ctx context.Context, projectFilter string) ([]SecretView,
 			if target == "" {
 				target = fmtTarget(r)
 			}
+			if h := strings.ToLower(strings.TrimSpace(r.Host)); h != "" {
+				hostSet[h] = struct{}{}
+			}
 			routeViews = append(routeViews, RouteView{
 				Principal: r.Principal,
 				Name:      r.Name,
@@ -437,6 +448,11 @@ func (m *Manager) List(ctx context.Context, projectFilter string) ([]SecretView,
 				Methods:   methods,
 			})
 		}
+		hosts := make([]string, 0, len(hostSet))
+		for h := range hostSet {
+			hosts = append(hosts, h)
+		}
+		sort.Strings(hosts)
 
 		perms := info.Permissions
 		if perms == nil {
@@ -452,6 +468,7 @@ func (m *Manager) List(ctx context.Context, projectFilter string) ([]SecretView,
 			Configured:      configured,
 			Status:          status,
 			Routes:          routeViews,
+			Hosts:           hosts,
 			Provider:        strPtrOrNil(info.Provider),
 			Description:     strPtrOrNil(info.Description),
 			CreateTokenURL:  strPtrOrNil(info.CreateTokenURL),
@@ -474,6 +491,68 @@ func (m *Manager) List(ctx context.Context, projectFilter string) ([]SecretView,
 		out = append(out, v)
 	}
 	return out, nil
+}
+
+// ProviderID implements secretreg.SecretProvider.
+func (m *Manager) ProviderID() string { return GrantSecretsProviderID }
+
+// Kind implements secretreg.SecretProvider.
+func (m *Manager) Kind() secretreg.Kind { return secretreg.KindGrantSecret }
+
+// Inventory implements secretreg.SecretProvider for grant-declared secrets.
+func (m *Manager) Inventory(ctx context.Context, projectFilter string) ([]secretreg.Entry, error) {
+	views, err := m.List(ctx, projectFilter)
+	if err != nil {
+		return nil, err
+	}
+	entries := make([]secretreg.Entry, len(views))
+	for i, v := range views {
+		routes := make([]secretreg.Route, len(v.Routes))
+		for j, r := range v.Routes {
+			routes[j] = secretreg.Route{
+				Principal: r.Principal,
+				Name:      r.Name,
+				Target:    r.Target,
+				Inject:    r.Inject,
+				Methods:   r.Methods,
+			}
+		}
+		hosts := v.Hosts
+		if hosts == nil {
+			hosts = []string{}
+		}
+		perms := v.Permissions
+		if perms == nil {
+			perms = []string{}
+		}
+		entries[i] = secretreg.Entry{
+			Name:            v.Name,
+			ShortName:       v.ShortName,
+			Kind:            secretreg.KindGrantSecret,
+			Testable:        true,
+			ProjectSlug:     v.ProjectSlug,
+			SettingKey:      v.SettingKey,
+			Command:         v.Command,
+			Configured:      v.Configured,
+			Status:          v.Status,
+			Consecutive401:  v.Consecutive401,
+			First401At:      v.First401At,
+			Last401At:       v.Last401At,
+			LastAcceptedAt:  v.LastAcceptedAt,
+			ExpiresAt:       v.ExpiresAt,
+			LastProbeAt:     v.LastProbeAt,
+			LastProbeStatus: v.LastProbeStatus,
+			OpenIssue:       v.OpenIssue,
+			Routes:          routes,
+			Hosts:           hosts,
+			Provider:        v.Provider,
+			Description:     v.Description,
+			CreateTokenURL:  v.CreateTokenURL,
+			CreateTokenNote: v.CreateTokenNote,
+			Permissions:     perms,
+		}
+	}
+	return entries, nil
 }
 
 func (m *Manager) isConfigured(secretName string, st *store.SecretState) bool {
