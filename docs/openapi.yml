@@ -868,6 +868,35 @@ paths:
           description: The identity provider cannot be reached
       tags:
       - Forward Resource
+  /egress/api/voice-media:
+    get:
+      summary: "A scoped WebSocket relaying WebRTC UDP or TCP media for the caller's active Claude voice session"
+      operationId: openVoiceMedia
+      x-qits-raw: a WebSocket
+      x-qits-any-caller: Every caller may open a voice media relay; routing is restricted to the caller's active signaling session.
+      parameters:
+      - name: proto
+        in: query
+        required: false
+        description: Transport protocol for the media relay (defaults to udp).
+        schema:
+          type: string
+          enum: [udp, tcp]
+      responses:
+        "101":
+          description: The WebSocket is open
+        "400":
+          description: Not a WebSocket upgrade or invalid proto parameter
+        "401":
+          description: Not Authorized
+        "403":
+          description: No active voice media session for the caller
+        "502":
+          description: Upstream media endpoint cannot be reached
+        "503":
+          description: The identity provider or voice media store cannot be reached
+      tags:
+      - Forward Resource
 x-qits-subtrees:
   /egress/q/:
     get:

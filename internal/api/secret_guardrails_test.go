@@ -85,6 +85,7 @@ func TestSecretProviderHandleReflectionInvariant(t *testing.T) {
 				"AgyHosts":         "AGY API host allowlist",
 				"Passthrough":      "SSRF-checked passthrough rules",
 				"Forwards":         "forwarded caller attribution map",
+				"VoiceMedia":       "ephemeral WebRTC media session hub (no secret values)",
 				"ProxyAddr":        "listener bind address",
 				"InterceptionAddr": "loopback interception bind address",
 				"TLSProxyEnabled":  "mTLS proxy toggle",

@@ -32,7 +32,8 @@ func TestApplyMigratesTheSchemaOnce(t *testing.T) {
 			"subscription_type,rate_limit_tier,source,updated_at,last_refresh_at,last_refresh_error",
 		"egress_secret_state": "secret_name,value_sha256,configured,consecutive_401," +
 			"first_401_at,last_401_at,last_accepted_at,expires_at,last_probe_at,last_probe_status,updated_at",
-		"egress_secret_issue": "id,secret_name,project_slug,reason_kind,issue,opened_at,resolved_at,resolution",
+		"egress_secret_issue":        "id,secret_name,project_slug,reason_kind,issue,opened_at,resolved_at,resolution",
+		"egress_voice_media_session": "id,ice_ufrag,principal,udp_target,tcp_target,expires_at,created_at",
 	} {
 		rows, err := pool.Query(ctx,
 			`select column_name from information_schema.columns

@@ -242,6 +242,10 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) (err error
 	})
 
 	forwards := proxy.NewForwardedCallers()
+	voiceMediaHub := &proxy.VoiceMediaHub{
+		Repo:      repo,
+		MediaPort: cfg.VoiceMediaPort,
+	}
 	secretStore := proxy.LoadSecretsFromEnv()
 	projectsClient := &peers.ProjectsClient{
 		BaseURL: cfg.ProjectsURL,
@@ -290,6 +294,7 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) (err error
 		AgyCreds:         agyCredsHandle,
 		Passthrough:      passthrough,
 		Forwards:         forwards,
+		VoiceMedia:       voiceMediaHub,
 		ProxyAddr:        cfg.ProxyAddr,
 		InterceptionAddr: cfg.InterceptionAddr,
 		TLSProxyEnabled:  cfg.TLSProxyEnabled,
@@ -349,6 +354,13 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) (err error
 		ProxyPort:   egressProxy.ProxyPort,
 		AuditLogger: auditLog,
 	}
+	voiceMediaDoor := &proxy.VoiceMediaDoor{
+		Identity:    callerID,
+		Hub:         voiceMediaHub,
+		InFlight:    egressProxy.InFlight(),
+		AuditLogger: auditLog,
+		Log:         log,
+	}
 
 	var probes health.Registry
 	probes.AddReadiness("database", pool.Ping)
@@ -370,6 +382,7 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) (err error
 		Secrets:          secretMgr,
 		SecretRegistry:   secretRegistry,
 		ForwardDoor:      forwardDoor,
+		VoiceMediaDoor:   voiceMediaDoor,
 		Validator:        validator,
 		Probes:           &probes,
 		Publisher:        cfg.GrantTablePublisher,

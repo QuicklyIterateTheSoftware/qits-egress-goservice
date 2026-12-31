@@ -415,6 +415,78 @@ func (r *Repository) ClearClaudeCredential(ctx context.Context) error {
 	})
 }
 
+// UpgradeClaudeCredentialScopes attempts an on-demand scope-upgrade refresh inside ONE
+// transaction holding SELECT ... FOR UPDATE. Unlike RefreshClaudeCredential, an upstream
+// refusal leaves the stored credential completely untouched (no last_refresh_error recorded)
+// so existing sessions remain usable. Never wrapped in db.Retry: retrying would spend a
+// rotated-away refresh token.
+func (r *Repository) UpgradeClaudeCredentialScopes(
+	ctx context.Context,
+	now time.Time,
+	needsUpgrade func(held ClaudeCredential) bool,
+	call func(held ClaudeCredential) Rotation,
+) (RefreshResult, *ClaudeCredential, error) {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return RefreshNotHeld, nil, err
+	}
+	defer tx.Rollback(ctx)
+
+	qtx := r.q.WithTx(tx)
+	row, err := qtx.GetClaudeCredentialForUpdate(ctx, ClaudeCredentialRowID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return RefreshNotHeld, nil, tx.Commit(ctx)
+	}
+	if err != nil {
+		return RefreshNotHeld, nil, err
+	}
+	held := toClaudeCredential(row)
+	if needsUpgrade != nil && !needsUpgrade(held) {
+		return RefreshNotDue, &held, tx.Commit(ctx)
+	}
+
+	rot := call(held)
+	if !rot.Succeeded() {
+		if err := tx.Commit(ctx); err != nil {
+			return RefreshFailed, &held, err
+		}
+		return RefreshFailed, &held, nil
+	}
+
+	nextRefresh := held.RefreshToken
+	if rot.RefreshToken != nil && *rot.RefreshToken != "" {
+		nextRefresh = *rot.RefreshToken
+	}
+	if err := qtx.UpdateClaudeCredentialRotated(ctx, UpdateClaudeCredentialRotatedParams{
+		ID:               ClaudeCredentialRowID,
+		AccessToken:      rot.AccessToken,
+		RefreshToken:     nextRefresh,
+		ExpiresAt:        ts(rot.ExpiresAt),
+		RefreshExpiresAt: tsPtr(rot.RefreshExpiresAt),
+		UpdatedAt:        ts(now),
+		Scopes:           rot.Scopes,
+	}); err != nil {
+		return RefreshFailed, &held, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return RefreshFailed, &held, err
+	}
+	held.AccessToken = rot.AccessToken
+	held.RefreshToken = nextRefresh
+	held.ExpiresAt = rot.ExpiresAt
+	if rot.RefreshExpiresAt != nil {
+		held.RefreshExpiresAt = rot.RefreshExpiresAt
+	}
+	if rot.Scopes != nil {
+		held.Scopes = *rot.Scopes
+	}
+	held.UpdatedAt = now
+	t := now
+	held.LastRefreshAt = &t
+	held.LastRefreshError = nil
+	return RefreshRotated, &held, nil
+}
+
 // HeldAgyCredential returns the stored AGY login, or nil when none is held.
 func (r *Repository) HeldAgyCredential(ctx context.Context) (*AgyCredential, error) {
 	return r.readAgyCredential(ctx, r.q.GetAgyCredential)
@@ -883,6 +955,126 @@ func (r *Repository) WithSecretIssueLock(
 		return true, err
 	}
 	return true, nil
+}
+
+// VoiceMediaSession holds ephemeral cross-replica WebRTC routing state for an active
+// Claude Code /voice call signaling session (qits-6089).
+type VoiceMediaSession struct {
+	ID        [16]byte
+	IceUfrag  string
+	Principal string
+	UDPTarget *string
+	TCPTarget *string
+	ExpiresAt time.Time
+	CreatedAt time.Time
+}
+
+// UpsertVoiceMediaSession records or updates an active voice media session, prunes expired
+// rows, and trims the principal to at most maxPerPrincipal active sessions atomically.
+func (r *Repository) UpsertVoiceMediaSession(ctx context.Context, s VoiceMediaSession, now time.Time, maxPerPrincipal int) error {
+	return r.run(ctx, func(ctx context.Context) error {
+		tx, err := r.pool.Begin(ctx)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback(ctx)
+
+		qtx := r.q.WithTx(tx)
+		if err := qtx.DeleteExpiredVoiceMediaSessions(ctx, ts(now)); err != nil {
+			return err
+		}
+		if err := qtx.UpsertVoiceMediaSession(ctx, UpsertVoiceMediaSessionParams{
+			ID:        pgtype.UUID{Bytes: s.ID, Valid: true},
+			IceUfrag:  s.IceUfrag,
+			Principal: s.Principal,
+			UdpTarget: s.UDPTarget,
+			TcpTarget: s.TCPTarget,
+			ExpiresAt: ts(s.ExpiresAt),
+			CreatedAt: ts(s.CreatedAt),
+		}); err != nil {
+			return err
+		}
+		if maxPerPrincipal > 0 {
+			if err := qtx.TrimVoiceMediaSessionsForPrincipal(ctx, TrimVoiceMediaSessionsForPrincipalParams{
+				Principal: s.Principal,
+				ExpiresAt: ts(now),
+				Limit:     int32(maxPerPrincipal),
+			}); err != nil {
+				return err
+			}
+		}
+		return tx.Commit(ctx)
+	})
+}
+
+// LookupVoiceMediaSession returns the newest non-expired session for (iceUfrag, principal),
+// or nil if none exists.
+func (r *Repository) LookupVoiceMediaSession(ctx context.Context, iceUfrag, principal string, now time.Time) (*VoiceMediaSession, error) {
+	var out *VoiceMediaSession
+	err := r.run(ctx, func(ctx context.Context) error {
+		row, err := r.q.GetActiveVoiceMediaSession(ctx, GetActiveVoiceMediaSessionParams{
+			IceUfrag:  iceUfrag,
+			Principal: principal,
+			ExpiresAt: ts(now),
+		})
+		if errors.Is(err, pgx.ErrNoRows) {
+			out = nil
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		s := VoiceMediaSession{
+			ID:        row.ID.Bytes,
+			IceUfrag:  row.IceUfrag,
+			Principal: row.Principal,
+			UDPTarget: row.UdpTarget,
+			TCPTarget: row.TcpTarget,
+			ExpiresAt: row.ExpiresAt.Time.UTC(),
+			CreatedAt: row.CreatedAt.Time.UTC(),
+		}
+		out = &s
+		return nil
+	})
+	return out, err
+}
+
+// VoiceMediaSessionActive reports whether session id still exists and has not expired.
+func (r *Repository) VoiceMediaSessionActive(ctx context.Context, id [16]byte, now time.Time) (bool, error) {
+	var active bool
+	err := r.run(ctx, func(ctx context.Context) error {
+		got, err := r.q.VoiceMediaSessionExists(ctx, VoiceMediaSessionExistsParams{
+			ID:        pgtype.UUID{Bytes: id, Valid: true},
+			ExpiresAt: ts(now),
+		})
+		if err != nil {
+			return err
+		}
+		active = got
+		return nil
+	})
+	return active, err
+}
+
+// DeleteVoiceMediaSession removes one voice media session row by ID.
+func (r *Repository) DeleteVoiceMediaSession(ctx context.Context, id [16]byte) error {
+	return r.run(ctx, func(ctx context.Context) error {
+		return r.q.DeleteVoiceMediaSession(ctx, pgtype.UUID{Bytes: id, Valid: true})
+	})
+}
+
+// DeleteExpiredVoiceMediaSessions removes all expired voice media session rows.
+func (r *Repository) DeleteExpiredVoiceMediaSessions(ctx context.Context, now time.Time) error {
+	return r.run(ctx, func(ctx context.Context) error {
+		return r.q.DeleteExpiredVoiceMediaSessions(ctx, ts(now))
+	})
+}
+
+// ClearVoiceMediaSessions deletes all egress_voice_media_session rows (tests/provider states).
+func (r *Repository) ClearVoiceMediaSessions(ctx context.Context) error {
+	return r.run(ctx, func(ctx context.Context) error {
+		return r.q.DeleteAllVoiceMediaSessions(ctx)
+	})
 }
 
 func toSecretState(row EgressSecretState) SecretState {

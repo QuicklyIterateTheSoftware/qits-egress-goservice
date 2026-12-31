@@ -831,6 +831,9 @@ func TestEgressSecret502(body Error) TestEgressSecretAnswer {
 // OpOpenForward is the operation openForward.
 var OpOpenForward = apicall.Operation{ID: "openForward", Pattern: "GET /egress/api/forward"}
 
+// OpOpenVoiceMedia is the operation openVoiceMedia.
+var OpOpenVoiceMedia = apicall.Operation{ID: "openVoiceMedia", Pattern: "GET /egress/api/voice-media"}
+
 // AgyCredentialResourceEndpoints are the operations of the tag Agy Credential Resource.
 type AgyCredentialResourceEndpoints interface {
 	// PutAgyCredential answers PUT /egress/api/agy-credential.
@@ -940,10 +943,16 @@ type ForwardResourceEndpoints interface {
 	// A WebSocket spliced to the egress proxy, under the caller's name
 	// It is raw: a WebSocket
 	OpenForward(w http.ResponseWriter, r *http.Request)
+	// OpenVoiceMedia answers GET /egress/api/voice-media.
+	// A scoped WebSocket relaying WebRTC UDP or TCP media for the caller's active Claude voice
+	// session
+	// It is raw: a WebSocket
+	OpenVoiceMedia(w http.ResponseWriter, r *http.Request)
 }
 
 // RegisterForwardResource registers them on mux, each behind gate. fail is the body of a 500.
 // options, one at most, say how calls are read and answers written.
 func RegisterForwardResource(mux apicall.Mux, h ForwardResourceEndpoints, gate apicall.Gate, fail apicall.Failure, options ...apicall.Options) {
 	mux.Handle(OpOpenForward.Pattern, gate(OpOpenForward, http.HandlerFunc(h.OpenForward)))
+	mux.Handle(OpOpenVoiceMedia.Pattern, gate(OpOpenVoiceMedia, http.HandlerFunc(h.OpenVoiceMedia)))
 }

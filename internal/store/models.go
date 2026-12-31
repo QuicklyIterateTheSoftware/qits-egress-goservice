@@ -68,3 +68,13 @@ type EgressSecretState struct {
 	LastProbeStatus *int32
 	UpdatedAt       pgtype.Timestamptz
 }
+
+type EgressVoiceMediaSession struct {
+	ID        pgtype.UUID
+	IceUfrag  string
+	Principal string
+	UdpTarget *string
+	TcpTarget *string
+	ExpiresAt pgtype.Timestamptz
+	CreatedAt pgtype.Timestamptz
+}

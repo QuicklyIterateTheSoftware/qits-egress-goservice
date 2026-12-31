@@ -32,8 +32,10 @@ type TokenEndpoint struct {
 }
 
 // Refresh exchanges refreshToken for a rotated access/refresh token pair.
+// When an optional non-empty scope string is passed, it is included in the refresh
+// request to attempt a scope upgrade (e.g. adding user:voice).
 // Never logs or returns response bodies.
-func (e *TokenEndpoint) Refresh(ctx context.Context, refreshToken string, now time.Time) TokenOutcome {
+func (e *TokenEndpoint) Refresh(ctx context.Context, refreshToken string, now time.Time, scopes ...string) TokenOutcome {
 	timeout := e.Timeout
 	if timeout <= 0 {
 		timeout = 30 * time.Second
@@ -50,11 +52,17 @@ func (e *TokenEndpoint) Refresh(ctx context.Context, refreshToken string, now ti
 	rctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	payload, _ := json.Marshal(map[string]string{
+	bodyMap := map[string]string{
 		"grant_type":    "refresh_token",
 		"refresh_token": refreshToken,
 		"client_id":     e.ClientID,
-	})
+	}
+	if len(scopes) > 0 {
+		if sc := strings.TrimSpace(scopes[0]); sc != "" {
+			bodyMap["scope"] = sc
+		}
+	}
+	payload, _ := json.Marshal(bodyMap)
 	req, err := http.NewRequestWithContext(rctx, http.MethodPost, e.URL, bytes.NewReader(payload))
 	if err != nil {
 		return TokenOutcome{Rotation: store.Rotation{Error: "the token endpoint cannot be reached: invalid URL"}}

@@ -154,6 +154,18 @@
           "cardinality": "single"
         }
       ]
+    },
+    {
+      "entity": "qits.wohlben.eu/qits-egress-goservice/internal/store.EgressVoiceMediaSession",
+      "table": "egress_voice_media_session",
+      "marking": "technical",
+      "reason": "ephemeral cross-replica WebRTC media routing state bound to active signaling WebSockets",
+      "projectionOf": null,
+      "knownGap": null,
+      "backedUp": false,
+      "backupExcludedReason": "ephemeral per-call routing rows deleted on signaling close and expired by TTL",
+      "dtos": [],
+      "operations": []
     }
   ]
 }

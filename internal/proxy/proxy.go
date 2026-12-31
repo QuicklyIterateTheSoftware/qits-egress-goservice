@@ -60,6 +60,7 @@ type Options struct {
 	AgyCreds        secretreg.Handle[*agy.Credentials]
 	Passthrough     *Passthrough
 	Forwards        *ForwardedCallers
+	VoiceMedia      *VoiceMediaHub
 
 	ProxyAddr        string
 	InterceptionAddr string
@@ -943,12 +944,19 @@ func (p *EgressProxy) serveClaude(call *callContext, target *AbsoluteTarget) {
 					call.exchange.Settle(http.StatusBadRequest)
 					return
 				}
-				if IsPlaceholderRefreshBody(call.r.Header.Get("Content-Type"), raw) {
+				if isPlaceholder, reqScope := ParsePlaceholderRefresh(call.r.Header.Get("Content-Type"), raw); isPlaceholder {
 					if held == nil {
 						call.audit.Deny("no-claude-credential")
 						writeProxyJSON(call.w, http.StatusServiceUnavailable, map[string]any{"error": "no claude credential held"})
 						call.exchange.Settle(http.StatusServiceUnavailable)
 						return
+					}
+					if reqScope != "" && len(claude.MissingScopes(held.Scopes, reqScope)) > 0 {
+						if creds := p.claudeCreds(); creds != nil {
+							if updated := creds.UpgradeScopes(call.r.Context(), reqScope); updated != nil {
+								held = updated
+							}
+						}
 					}
 					call.audit.Allow().Reason("claude-refresh").UpstreamAnswered()
 					call.w.Header().Set("Content-Type", "application/json")
@@ -993,6 +1001,10 @@ func (p *EgressProxy) serveClaude(call *callContext, target *AbsoluteTarget) {
 		}
 		if injectedAccess != "" {
 			hdrs.Set("Authorization", "Bearer "+injectedAccess)
+		}
+		if held != nil && p.opts.VoiceMedia != nil && IsClaudeVoiceWebRTC(target.Host, target.Path) {
+			p.serveVoiceWebRTC(call, target, hdrs, dropCookies, scrubber)
+			return
 		}
 		fullPath := target.Path
 		if target.Query != "" {

@@ -569,3 +569,105 @@ func TestCredentialsRenewed(t *testing.T) {
 		}
 	}
 }
+
+func TestCredentialsUpgradeScopesSingleFlightAndRefusal(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("concurrent upgrade makes one call and persists merged scopes", func(t *testing.T) {
+		repo := store.NewRepository(testkit.Database(t))
+		var calls atomic.Int32
+		var gotScope atomic.Value
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			raw, _ := io.ReadAll(r.Body)
+			var body map[string]string
+			_ = json.Unmarshal(raw, &body)
+			gotScope.Store(body["scope"])
+			time.Sleep(30 * time.Millisecond)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"token_type":    "Bearer",
+				"access_token":  refresherNewAccess,
+				"refresh_token": refresherNewRefresh,
+				"expires_in":    28800,
+				"scope":         body["scope"],
+			})
+		}))
+		t.Cleanup(srv.Close)
+
+		refresherHold(t, repo, time.Now().Add(8*time.Hour))
+		log := &refresherLog{}
+		first := refresherReplica(repo, srv.URL, log)
+		second := refresherReplica(repo, srv.URL, nil)
+		if err := first.Reload(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if err := second.Reload(ctx); err != nil {
+			t.Fatal(err)
+		}
+
+		var wg sync.WaitGroup
+		start := make(chan struct{})
+		results := make([]*claude.Held, 3)
+		for i, r := range []*claude.Credentials{first, first, second} {
+			wg.Add(1)
+			go func(idx int, c *claude.Credentials) {
+				defer wg.Done()
+				<-start
+				results[idx] = c.UpgradeScopes(ctx, "user:voice")
+			}(i, r)
+		}
+		close(start)
+		wg.Wait()
+
+		if n := calls.Load(); n != 1 {
+			t.Fatalf("expected exactly 1 upstream refresh call across singleflight+rowlock, got %d", n)
+		}
+		if sc, _ := gotScope.Load().(string); sc != "user:inference user:voice" {
+			t.Fatalf("upstream scope=%q, want %q", sc, "user:inference user:voice")
+		}
+		for i, h := range results {
+			if h == nil || h.AccessToken != refresherNewAccess || h.Scopes != "user:inference user:voice" {
+				t.Fatalf("caller %d got %+v", i, h)
+			}
+		}
+		held := refresherHeld(t, repo)
+		if held.Scopes != "user:inference user:voice" || held.AccessToken != refresherNewAccess || held.RefreshToken != refresherNewRefresh {
+			t.Fatalf("persisted row mismatch: %+v", held)
+		}
+		for _, leak := range []string{refresherOldAccess, refresherOldRefresh, refresherNewAccess, refresherNewRefresh} {
+			if strings.Contains(log.String(), leak) {
+				t.Fatalf("log leaked token %q", leak)
+			}
+		}
+	})
+
+	t.Run("upstream refusal leaves held credential untouched and usable", func(t *testing.T) {
+		repo := store.NewRepository(testkit.Database(t))
+		ep := newRefresherEndpoint(t)
+		ep.answer.Store(http.StatusBadRequest)
+		log := &refresherLog{}
+		c := refresherReplica(repo, ep.srv.URL, log)
+		refresherHold(t, repo, time.Now().Add(8*time.Hour))
+		if err := c.Reload(ctx); err != nil {
+			t.Fatal(err)
+		}
+
+		res := c.UpgradeScopes(ctx, "user:voice")
+		if res == nil || res.AccessToken != refresherOldAccess || res.Scopes != "user:inference" || res.LastRefreshError != nil {
+			t.Fatalf("unexpected fallback held: %+v", res)
+		}
+		if !c.Usable() {
+			t.Fatal("credential must remain usable after scope-upgrade refusal")
+		}
+		held := refresherHeld(t, repo)
+		if held.AccessToken != refresherOldAccess || held.RefreshToken != refresherOldRefresh || held.LastRefreshError != nil || held.Scopes != "user:inference" {
+			t.Fatalf("stored credential was mutated on refusal: %+v", held)
+		}
+		for _, leak := range []string{refresherOldAccess, refresherOldRefresh, "invalid_grant"} {
+			if strings.Contains(log.String(), leak) {
+				t.Fatalf("log leaked %q", leak)
+			}
+		}
+	})
+}

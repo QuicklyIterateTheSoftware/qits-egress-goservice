@@ -328,3 +328,54 @@ SELECT pg_try_advisory_xact_lock(sqlc.arg(lock_key)::bigint)::boolean AS acquire
 
 -- name: AdvisoryXactLock :exec
 SELECT pg_advisory_xact_lock(sqlc.arg(lock_key)::bigint);
+
+-- name: UpsertVoiceMediaSession :exec
+INSERT INTO egress_voice_media_session (
+    id, ice_ufrag, principal, udp_target, tcp_target, expires_at, created_at
+)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
+ON CONFLICT (id) DO UPDATE SET
+    ice_ufrag  = EXCLUDED.ice_ufrag,
+    udp_target = EXCLUDED.udp_target,
+    tcp_target = EXCLUDED.tcp_target,
+    expires_at = EXCLUDED.expires_at;
+
+-- name: GetActiveVoiceMediaSession :one
+SELECT id, ice_ufrag, principal, udp_target, tcp_target, expires_at, created_at
+FROM egress_voice_media_session
+WHERE ice_ufrag = $1
+  AND principal = $2
+  AND expires_at > $3
+ORDER BY created_at DESC
+LIMIT 1;
+
+-- name: VoiceMediaSessionExists :one
+SELECT EXISTS (
+    SELECT 1
+    FROM egress_voice_media_session
+    WHERE id = $1
+      AND expires_at > $2
+)::boolean AS active;
+
+-- name: DeleteVoiceMediaSession :exec
+DELETE FROM egress_voice_media_session
+WHERE id = $1;
+
+-- name: DeleteExpiredVoiceMediaSessions :exec
+DELETE FROM egress_voice_media_session
+WHERE expires_at <= $1;
+
+-- name: TrimVoiceMediaSessionsForPrincipal :exec
+DELETE FROM egress_voice_media_session AS s
+WHERE s.principal = $1
+  AND s.id NOT IN (
+      SELECT s2.id
+      FROM egress_voice_media_session AS s2
+      WHERE s2.principal = $1
+        AND s2.expires_at > $2
+      ORDER BY s2.created_at DESC, s2.id DESC
+      LIMIT $3
+  );
+
+-- name: DeleteAllVoiceMediaSessions :exec
+DELETE FROM egress_voice_media_session;

@@ -17,6 +17,11 @@ var entityDocs = entitydocs.Options{
 		"egress_agy_credential":    entitydocs.Domain("putAgyCredential", "getAgyCredential", "listEgressSecrets"),
 		"egress_secret_state":      entitydocs.Domain("listEgressSecrets", "testEgressSecret"),
 		"egress_secret_issue":      entitydocs.Domain("listEgressSecrets"),
+		"egress_voice_media_session": entitydocs.Technical(
+			"ephemeral cross-replica WebRTC media routing state bound to active signaling WebSockets",
+		).NotBackedUp(
+			"ephemeral per-call routing rows deleted on signaling close and expired by TTL",
+		),
 	},
 }
 

@@ -78,18 +78,31 @@ func IsClaudeRefreshEndpoint(method, host, path string) bool {
 // IsPlaceholderRefreshBody checks whether body (JSON or form-urlencoded) carries
 // refresh_token=qits-egress-placeholder.
 func IsPlaceholderRefreshBody(contentType string, body []byte) bool {
+	ok, _ := ParsePlaceholderRefresh(contentType, body)
+	return ok
+}
+
+// ParsePlaceholderRefresh checks whether body (JSON or form-urlencoded) carries
+// refresh_token=qits-egress-placeholder and returns any requested scope string.
+func ParsePlaceholderRefresh(contentType string, body []byte) (bool, string) {
 	text := strings.TrimSpace(string(body))
 	if text == "" {
-		return false
+		return false, ""
 	}
 	if strings.HasPrefix(text, "{") || strings.Contains(strings.ToLower(contentType), "json") {
 		var obj map[string]any
 		if err := json.Unmarshal([]byte(text), &obj); err != nil {
-			return false
+			return false, ""
 		}
 		s, ok := obj["refresh_token"].(string)
-		return ok && s == claude.Placeholder
+		if !ok || s != claude.Placeholder {
+			return false, ""
+		}
+		scope, _ := obj["scope"].(string)
+		return true, strings.TrimSpace(scope)
 	}
+	isPlaceholder := false
+	var scope string
 	for _, pair := range strings.Split(text, "&") {
 		k, v, ok := strings.Cut(pair, "=")
 		if !ok {
@@ -97,11 +110,22 @@ func IsPlaceholderRefreshBody(contentType string, body []byte) bool {
 		}
 		dk, err1 := url.QueryUnescape(k)
 		dv, err2 := url.QueryUnescape(v)
-		if err1 == nil && err2 == nil && dk == "refresh_token" && dv == claude.Placeholder {
-			return true
+		if err1 != nil || err2 != nil {
+			continue
+		}
+		switch dk {
+		case "refresh_token":
+			if dv == claude.Placeholder {
+				isPlaceholder = true
+			}
+		case "scope":
+			scope = strings.TrimSpace(dv)
 		}
 	}
-	return false
+	if !isPlaceholder {
+		return false, ""
+	}
+	return true, scope
 }
 
 // SyntheticClaudeRefreshJSON builds the 200 OK JSON body answered locally for placeholder refreshes.

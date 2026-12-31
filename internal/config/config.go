@@ -86,6 +86,7 @@ type Config struct {
 	ClaudeRefreshMargin time.Duration
 	ClaudeReread        time.Duration
 	ClaudeTimeout       time.Duration
+	VoiceMediaPort      int
 
 	// Antigravity (AGY) hosts & credential refresh (qits-5265)
 	AgyHosts         []string
@@ -235,6 +236,11 @@ func Load() (Config, error) {
 	agyClientID := getEnv("QITS_EGRESS_AGY_CLIENT_ID", os.Getenv("QITS_EGRESS_SECRET_AGY_CLIENT_ID"))
 	agyClientSecret := getEnv("QITS_EGRESS_AGY_CLIENT_SECRET", os.Getenv("QITS_EGRESS_SECRET_AGY_CLIENT_SECRET"))
 
+	voiceMediaPort := intEnv("QITS_EGRESS_VOICE_MEDIA_PORT", 3129)
+	if voiceMediaPort < 1 || voiceMediaPort > 65535 {
+		errs = append(errs, fmt.Errorf("QITS_EGRESS_VOICE_MEDIA_PORT: invalid port %d", voiceMediaPort))
+	}
+
 	cfg := Config{
 		Domain:          domain,
 		Environment:     env,
@@ -295,6 +301,7 @@ func Load() (Config, error) {
 		ClaudeRefreshMargin: dur("QITS_EGRESS_CLAUDE_REFRESH_MARGIN", 60*time.Minute),
 		ClaudeReread:        dur("QITS_EGRESS_CLAUDE_REREAD", 30*time.Second),
 		ClaudeTimeout:       dur("QITS_EGRESS_CLAUDE_TIMEOUT", 30*time.Second),
+		VoiceMediaPort:      voiceMediaPort,
 
 		AgyHosts:         agyHosts,
 		AgyTokenURL:      getEnv("QITS_EGRESS_AGY_TOKEN_URL", "https://oauth2.googleapis.com/token"),

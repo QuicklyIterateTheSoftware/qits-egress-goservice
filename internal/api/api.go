@@ -56,6 +56,7 @@ type Handler struct {
 	Secrets        *secrets.Manager
 	SecretRegistry *secretreg.Registry
 	ForwardDoor    http.Handler
+	VoiceMediaDoor http.Handler
 	Validator      *auth.Validator
 	Probes         *health.Registry
 	Publisher      string // expected sub of qits-deployments client, e.g. "dev-qits-deployments"
@@ -110,7 +111,7 @@ var roles = map[apicall.Operation][]string{
 }
 
 func (h Handler) gate(op apicall.Operation, next http.Handler) http.Handler {
-	if op == apigen.OpOpenForward {
+	if op == apigen.OpOpenForward || op == apigen.OpOpenVoiceMedia {
 		return next
 	}
 	return apicall.Roles(h.requireRoles, roles)(op, next)
@@ -143,6 +144,15 @@ func (h Handler) OpenForward(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.ForwardDoor.ServeHTTP(w, r)
+}
+
+// OpenVoiceMedia is the scoped WebRTC media relay door.
+func (h Handler) OpenVoiceMedia(w http.ResponseWriter, r *http.Request) {
+	if h.VoiceMediaDoor == nil {
+		http.NotFound(w, r)
+		return
+	}
+	h.VoiceMediaDoor.ServeHTTP(w, r)
 }
 
 func (h Handler) requireRoles(roles ...string) func(http.Handler) http.Handler {

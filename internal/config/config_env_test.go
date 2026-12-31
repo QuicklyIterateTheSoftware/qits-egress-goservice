@@ -19,7 +19,7 @@ func configEnvRequired(t *testing.T) {
 		"QITS_INGRESS_TLS_ENABLED", "QITS_EGRESS_LEAVES_CONCURRENCY", "QITS_EGRESS_LEAVES_RENEW_FRACTION",
 		"QITS_EGRESS_PASSTHROUGH_CONNECT_PORTS", "QITS_EGRESS_PASSTHROUGH_HTTP_PORTS",
 		"QITS_EGRESS_PASSTHROUGH_PUBLIC_PORTS", "QITS_EGRESS_SECRET_ISSUES_ENABLED",
-		"QITS_EGRESS_CREDENTIAL_WRITER",
+		"QITS_EGRESS_CREDENTIAL_WRITER", "QITS_EGRESS_VOICE_MEDIA_PORT",
 	} {
 		t.Setenv(k, "")
 	}
@@ -55,6 +55,7 @@ func TestConfigDeployerDefaults(t *testing.T) {
 		"AllowPlainHTTP":         {cfg.AllowPlainHTTP, false},
 		"SecretIssuesEnabled":    {cfg.SecretIssuesEnabled, true},
 		"ClaudeHosts":            {strings.Join(cfg.ClaudeHosts, ","), "api.anthropic.com,platform.claude.com,claude.ai"},
+		"VoiceMediaPort":         {cfg.VoiceMediaPort, 3129},
 	}
 	for name, c := range checks {
 		if c[0] != c[1] {
@@ -77,6 +78,7 @@ func TestConfigOverrides(t *testing.T) {
 	t.Setenv("QITS_EGRESS_GRANTS_REFRESH", "1500ms")
 	t.Setenv("QITS_EGRESS_SECRET_ISSUES_ENABLED", "false")
 	t.Setenv("QITS_EGRESS_CREDENTIAL_WRITER", " dev-other-client ")
+	t.Setenv("QITS_EGRESS_VOICE_MEDIA_PORT", "4129")
 	cfg, err := Load()
 	if err != nil {
 		t.Fatal(err)
@@ -107,6 +109,9 @@ func TestConfigOverrides(t *testing.T) {
 	}
 	if cfg.SecretIssuesEnabled {
 		t.Error("QITS_EGRESS_SECRET_ISSUES_ENABLED=false switches secret issue filing off")
+	}
+	if cfg.VoiceMediaPort != 4129 {
+		t.Errorf("voice media port override: %d", cfg.VoiceMediaPort)
 	}
 }
 

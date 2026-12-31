@@ -324,6 +324,7 @@ type Options struct {
 	UpstreamTLS     *tls.Config
 	ClaudeDialer    proxy.ClaudeDialer
 	AgyDialer       proxy.ClaudeDialer
+	VoiceMediaHub   *proxy.VoiceMediaHub
 	WorkloadTLS     proxy.WorkloadCertProvider
 	ProbeTransport  http.RoundTripper
 	IssueDesk       secrets.IssueDesk
@@ -352,6 +353,7 @@ type Env struct {
 	SecretRegistry *secretreg.Registry
 	Leaves         *tlsleaf.Manager
 	Proxy          *proxy.EgressProxy
+	VoiceMediaHub  *proxy.VoiceMediaHub
 	Handler        api.Handler
 }
 
@@ -502,6 +504,13 @@ func Start(t testing.TB, opts Options) *Env {
 		Timeout:      5 * time.Second,
 	})
 	forwards := proxy.NewForwardedCallers()
+	voiceMediaHub := opts.VoiceMediaHub
+	if voiceMediaHub == nil {
+		voiceMediaHub = &proxy.VoiceMediaHub{}
+	}
+	if voiceMediaHub.Repo == nil {
+		voiceMediaHub.Repo = repo
+	}
 	pt := proxy.NewPassthrough(true, []int{443}, []int{80}, "qits.example.test", opts.PassthroughNet)
 	secretStore := proxy.NewSecretStore(opts.Secrets)
 	domain := opts.Domain
@@ -536,6 +545,7 @@ func Start(t testing.TB, opts Options) *Env {
 		AgyCreds:         agyCredsHandle,
 		Passthrough:      pt,
 		Forwards:         forwards,
+		VoiceMedia:       voiceMediaHub,
 		ProxyAddr:        "127.0.0.1:0",
 		InterceptionAddr: "127.0.0.1:0",
 		TLSProxyEnabled:  opts.WorkloadTLS != nil,
@@ -562,6 +572,13 @@ func Start(t testing.TB, opts Options) *Env {
 		ProxyPort:   egressProxy.ProxyPort,
 		AuditLogger: log,
 	}
+	voiceMediaDoor := &proxy.VoiceMediaDoor{
+		Identity:    callerID,
+		Hub:         voiceMediaHub,
+		InFlight:    egressProxy.InFlight(),
+		AuditLogger: log,
+		Log:         log,
+	}
 
 	var probes health.Registry
 	probes.AddReadiness("database", pool.Ping)
@@ -575,6 +592,7 @@ func Start(t testing.TB, opts Options) *Env {
 		Secrets:          secretMgr,
 		SecretRegistry:   secretRegistry,
 		ForwardDoor:      forwardDoor,
+		VoiceMediaDoor:   voiceMediaDoor,
 		Validator:        validator,
 		Probes:           &probes,
 		Publisher:        "dev-qits-deployments",
@@ -605,6 +623,7 @@ func Start(t testing.TB, opts Options) *Env {
 		SecretRegistry: secretRegistry,
 		Leaves:         leafMgr,
 		Proxy:          egressProxy,
+		VoiceMediaHub:  voiceMediaHub,
 		Handler:        h,
 	}
 }

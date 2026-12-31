@@ -3,6 +3,8 @@ package claude
 import (
 	"context"
 	"log/slog"
+	"sort"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -55,10 +57,11 @@ type Credentials struct {
 	now           func() time.Time
 	log           *slog.Logger
 
-	current    atomic.Pointer[Held]
-	refreshing atomic.Bool
-	rereading  atomic.Bool
-	refused    singleflight.Group
+	current      atomic.Pointer[Held]
+	refreshing   atomic.Bool
+	rereading    atomic.Bool
+	refused      singleflight.Group
+	scopeUpgrade singleflight.Group
 }
 
 // Options configures Credentials.
@@ -188,6 +191,138 @@ func (c *Credentials) Renewed(ctx context.Context, sent string) *Held {
 			return nil
 		}
 		return held
+	}
+}
+
+// MissingScopes returns the deduplicated scopes present in requestedScopes that are absent
+// from heldScopes, preserving their first-seen order.
+func MissingScopes(heldScopes, requestedScopes string) []string {
+	req := strings.Fields(requestedScopes)
+	if len(req) == 0 {
+		return nil
+	}
+	have := make(map[string]struct{})
+	for _, s := range strings.Fields(heldScopes) {
+		have[s] = struct{}{}
+	}
+	seen := make(map[string]struct{})
+	var missing []string
+	for _, s := range req {
+		if _, ok := have[s]; ok {
+			continue
+		}
+		if _, dup := seen[s]; dup {
+			continue
+		}
+		seen[s] = struct{}{}
+		missing = append(missing, s)
+	}
+	return missing
+}
+
+// MergeScopes returns a space-delimited union of heldScopes and requestedScopes,
+// preserving order and removing duplicates.
+func MergeScopes(heldScopes, requestedScopes string) string {
+	seen := make(map[string]struct{})
+	var out []string
+	for _, src := range []string{heldScopes, requestedScopes} {
+		for _, s := range strings.Fields(src) {
+			if _, ok := seen[s]; ok {
+				continue
+			}
+			seen[s] = struct{}{}
+			out = append(out, s)
+		}
+	}
+	return strings.Join(out, " ")
+}
+
+// UpgradeScopes attempts a single-flight, row-locked (SELECT ... FOR UPDATE) refresh to
+// acquire any scopes in requestedScopes that are missing from the held login.
+// On 200 OK, rotated tokens and updated scopes are persisted and adopted into memory.
+// On upstream refusal, the held credential is left untouched and usable, and the existing
+// held copy is returned.
+func (c *Credentials) UpgradeScopes(ctx context.Context, requestedScopes string) *Held {
+	cur := c.current.Load()
+	if cur == nil {
+		return nil
+	}
+	missing := MissingScopes(cur.Scopes, requestedScopes)
+	if len(missing) == 0 {
+		return cur
+	}
+	if c.repo == nil || c.endpoint == nil {
+		return cur
+	}
+	keyParts := append([]string(nil), missing...)
+	sort.Strings(keyParts)
+	key := strings.Join(keyParts, " ")
+
+	ch := c.scopeUpgrade.DoChan(key, func() (any, error) {
+		if latest := c.current.Load(); latest == nil || len(MissingScopes(latest.Scopes, requestedScopes)) == 0 {
+			return latest, nil
+		}
+		timeout := c.endpoint.Timeout
+		if timeout <= 0 {
+			timeout = 30 * time.Second
+		}
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout+5*time.Second)
+		defer cancel()
+
+		now := c.now().UTC()
+		var failReason string
+		res, held, err := c.repo.UpgradeClaudeCredentialScopes(
+			rctx,
+			now,
+			func(h store.ClaudeCredential) bool {
+				return len(MissingScopes(h.Scopes, requestedScopes)) > 0
+			},
+			func(h store.ClaudeCredential) store.Rotation {
+				merged := MergeScopes(h.Scopes, requestedScopes)
+				rot := c.endpoint.Refresh(rctx, h.RefreshToken, now, merged).Rotation
+				if !rot.Succeeded() {
+					failReason = rot.Error
+				}
+				return rot
+			},
+		)
+		if err != nil {
+			c.log.Warn("claude credential scope upgrade failed", "error", err)
+			return c.current.Load(), err
+		}
+		switch res {
+		case store.RefreshRotated:
+			updated := c.adopt(held)
+			c.log.Info("the claude credential scopes are upgraded", "scopes", held.Scopes)
+			return updated, nil
+		case store.RefreshNotDue:
+			if held != nil {
+				return c.adopt(held), nil
+			}
+			return c.current.Load(), nil
+		case store.RefreshNotHeld:
+			c.current.Store(nil)
+			return (*Held)(nil), nil
+		default:
+			if failReason == "" {
+				failReason = "unknown"
+			}
+			c.log.Warn("claude credential scope upgrade refused, keeping held login", "reason", failReason)
+			if held != nil {
+				return c.adopt(held), nil
+			}
+			return c.current.Load(), nil
+		}
+	})
+
+	select {
+	case <-ctx.Done():
+		return c.current.Load()
+	case res := <-ch:
+		if h, ok := res.Val.(*Held); ok {
+			return h
+		}
+		return c.current.Load()
 	}
 }
 

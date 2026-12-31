@@ -124,6 +124,15 @@ func (q *Queries) DeleteAllSecretStates(ctx context.Context) error {
 	return err
 }
 
+const deleteAllVoiceMediaSessions = `-- name: DeleteAllVoiceMediaSessions :exec
+DELETE FROM egress_voice_media_session
+`
+
+func (q *Queries) DeleteAllVoiceMediaSessions(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, deleteAllVoiceMediaSessions)
+	return err
+}
+
 const deleteClaudeCredential = `-- name: DeleteClaudeCredential :exec
 DELETE FROM egress_claude_credential
 WHERE id = $1
@@ -131,6 +140,16 @@ WHERE id = $1
 
 func (q *Queries) DeleteClaudeCredential(ctx context.Context, id int16) error {
 	_, err := q.db.Exec(ctx, deleteClaudeCredential, id)
+	return err
+}
+
+const deleteExpiredVoiceMediaSessions = `-- name: DeleteExpiredVoiceMediaSessions :exec
+DELETE FROM egress_voice_media_session
+WHERE expires_at <= $1
+`
+
+func (q *Queries) DeleteExpiredVoiceMediaSessions(ctx context.Context, expiresAt pgtype.Timestamptz) error {
+	_, err := q.db.Exec(ctx, deleteExpiredVoiceMediaSessions, expiresAt)
 	return err
 }
 
@@ -142,6 +161,47 @@ WHERE id = $1
 func (q *Queries) DeleteGrantTable(ctx context.Context, id string) error {
 	_, err := q.db.Exec(ctx, deleteGrantTable, id)
 	return err
+}
+
+const deleteVoiceMediaSession = `-- name: DeleteVoiceMediaSession :exec
+DELETE FROM egress_voice_media_session
+WHERE id = $1
+`
+
+func (q *Queries) DeleteVoiceMediaSession(ctx context.Context, id pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, deleteVoiceMediaSession, id)
+	return err
+}
+
+const getActiveVoiceMediaSession = `-- name: GetActiveVoiceMediaSession :one
+SELECT id, ice_ufrag, principal, udp_target, tcp_target, expires_at, created_at
+FROM egress_voice_media_session
+WHERE ice_ufrag = $1
+  AND principal = $2
+  AND expires_at > $3
+ORDER BY created_at DESC
+LIMIT 1
+`
+
+type GetActiveVoiceMediaSessionParams struct {
+	IceUfrag  string
+	Principal string
+	ExpiresAt pgtype.Timestamptz
+}
+
+func (q *Queries) GetActiveVoiceMediaSession(ctx context.Context, arg GetActiveVoiceMediaSessionParams) (EgressVoiceMediaSession, error) {
+	row := q.db.QueryRow(ctx, getActiveVoiceMediaSession, arg.IceUfrag, arg.Principal, arg.ExpiresAt)
+	var i EgressVoiceMediaSession
+	err := row.Scan(
+		&i.ID,
+		&i.IceUfrag,
+		&i.Principal,
+		&i.UdpTarget,
+		&i.TcpTarget,
+		&i.ExpiresAt,
+		&i.CreatedAt,
+	)
+	return i, err
 }
 
 const getAgyCredential = `-- name: GetAgyCredential :one
@@ -794,6 +854,30 @@ func (q *Queries) ResolveSecretIssue(ctx context.Context, arg ResolveSecretIssue
 	return err
 }
 
+const trimVoiceMediaSessionsForPrincipal = `-- name: TrimVoiceMediaSessionsForPrincipal :exec
+DELETE FROM egress_voice_media_session AS s
+WHERE s.principal = $1
+  AND s.id NOT IN (
+      SELECT s2.id
+      FROM egress_voice_media_session AS s2
+      WHERE s2.principal = $1
+        AND s2.expires_at > $2
+      ORDER BY s2.created_at DESC, s2.id DESC
+      LIMIT $3
+  )
+`
+
+type TrimVoiceMediaSessionsForPrincipalParams struct {
+	Principal string
+	ExpiresAt pgtype.Timestamptz
+	Limit     int32
+}
+
+func (q *Queries) TrimVoiceMediaSessionsForPrincipal(ctx context.Context, arg TrimVoiceMediaSessionsForPrincipalParams) error {
+	_, err := q.db.Exec(ctx, trimVoiceMediaSessionsForPrincipal, arg.Principal, arg.ExpiresAt, arg.Limit)
+	return err
+}
+
 const tryAdvisoryXactLock = `-- name: TryAdvisoryXactLock :one
 SELECT pg_try_advisory_xact_lock($1::bigint)::boolean AS acquired
 `
@@ -1031,4 +1115,60 @@ func (q *Queries) UpsertSecretStateFull(ctx context.Context, arg UpsertSecretSta
 		arg.UpdatedAt,
 	)
 	return err
+}
+
+const upsertVoiceMediaSession = `-- name: UpsertVoiceMediaSession :exec
+INSERT INTO egress_voice_media_session (
+    id, ice_ufrag, principal, udp_target, tcp_target, expires_at, created_at
+)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
+ON CONFLICT (id) DO UPDATE SET
+    ice_ufrag  = EXCLUDED.ice_ufrag,
+    udp_target = EXCLUDED.udp_target,
+    tcp_target = EXCLUDED.tcp_target,
+    expires_at = EXCLUDED.expires_at
+`
+
+type UpsertVoiceMediaSessionParams struct {
+	ID        pgtype.UUID
+	IceUfrag  string
+	Principal string
+	UdpTarget *string
+	TcpTarget *string
+	ExpiresAt pgtype.Timestamptz
+	CreatedAt pgtype.Timestamptz
+}
+
+func (q *Queries) UpsertVoiceMediaSession(ctx context.Context, arg UpsertVoiceMediaSessionParams) error {
+	_, err := q.db.Exec(ctx, upsertVoiceMediaSession,
+		arg.ID,
+		arg.IceUfrag,
+		arg.Principal,
+		arg.UdpTarget,
+		arg.TcpTarget,
+		arg.ExpiresAt,
+		arg.CreatedAt,
+	)
+	return err
+}
+
+const voiceMediaSessionExists = `-- name: VoiceMediaSessionExists :one
+SELECT EXISTS (
+    SELECT 1
+    FROM egress_voice_media_session
+    WHERE id = $1
+      AND expires_at > $2
+)::boolean AS active
+`
+
+type VoiceMediaSessionExistsParams struct {
+	ID        pgtype.UUID
+	ExpiresAt pgtype.Timestamptz
+}
+
+func (q *Queries) VoiceMediaSessionExists(ctx context.Context, arg VoiceMediaSessionExistsParams) (bool, error) {
+	row := q.db.QueryRow(ctx, voiceMediaSessionExists, arg.ID, arg.ExpiresAt)
+	var active bool
+	err := row.Scan(&active)
+	return active, err
 }
