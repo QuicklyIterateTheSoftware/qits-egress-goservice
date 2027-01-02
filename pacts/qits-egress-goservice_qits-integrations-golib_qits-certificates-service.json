@@ -18,7 +18,7 @@
           "qits-via": {
             "artifact": "qits-integrations-golib",
             "repository": "qits-integrations-golib",
-            "version": "v0.20270101.171406"
+            "version": "v0.20270102.15424"
           }
         }
       },
@@ -83,7 +83,7 @@
           "qits-via": {
             "artifact": "qits-integrations-golib",
             "repository": "qits-integrations-golib",
-            "version": "v0.20270101.171406"
+            "version": "v0.20270102.15424"
           }
         }
       },
@@ -219,7 +219,7 @@
           "qits-via": {
             "artifact": "qits-integrations-golib",
             "repository": "qits-integrations-golib",
-            "version": "v0.20270101.171406"
+            "version": "v0.20270102.15424"
           }
         }
       },
@@ -299,7 +299,7 @@
           "qits-via": {
             "artifact": "qits-integrations-golib",
             "repository": "qits-integrations-golib",
-            "version": "v0.20270101.171406"
+            "version": "v0.20270102.15424"
           }
         }
       },
@@ -394,7 +394,7 @@
           "qits-via": {
             "artifact": "qits-integrations-golib",
             "repository": "qits-integrations-golib",
-            "version": "v0.20270101.171406"
+            "version": "v0.20270102.15424"
           }
         }
       },
